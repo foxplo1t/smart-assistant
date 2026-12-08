@@ -288,6 +288,11 @@ static std::string alarmDay;
 static std::vector<Part> alarmParts;
 static std::deque<std::string> reminded;  // relay task only
 
+bool active() {
+  std::lock_guard<std::mutex> l(mu);
+  return alarmOn || musicAt != 0;
+}
+
 bool enabled() {
   Hours h;
   return parseHours(store::getSetting("echo"), h);

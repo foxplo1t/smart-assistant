@@ -35,6 +35,7 @@ struct Mail {
   std::vector<std::string> docs;  // PDF links (a timetable): Sonnet reads them itself
   bool post = false;              // a department-site post, not an email
   bool personal = false;          // ordinary Gmail (Haiku saw a date in it): "Σπίτι" / "Εργασία"
+  int tries = 0;                  // checks that ran out of memory (it is retried after a restart)
 };
 
 // An event the model may refer to (E1, E2, ...): one occurrence in "Σχολή" (or, for
@@ -84,6 +85,8 @@ bool parseCheck(int status, const std::string& body, const std::vector<Slot>& sl
 std::string when(long long start, long long end, bool allDay);
 // The Discord message lines for a change.
 std::vector<std::string> describe(const Change& c);
+// The lines of one card holding several changes from one email: each numbered, with its quote.
+std::vector<std::string> describeAll(const std::vector<Change>& cs);
 // The same, in Greek for the Echo.
 std::vector<echo::Part> spoken(const Change& c, long long now);
 
@@ -118,9 +121,14 @@ struct Record {
   std::string subject, fromName, fromAddr;
   bool post = false;  // from a department-site post
   std::string newUid, newHref, old;  // once applied: the added event, or what an edit replaced
+  std::string group;  // several changes from one email share one card: the id of its first change ("": alone)
 };
 std::string encode(const Record& r);
 bool decode(const std::string& s, Record& r);
+
+// A waiting email or post, kept in flash across a planned restart (one JSON object).
+std::string encodeMail(const Mail& m);
+bool decodeMail(const std::string& s, Mail& m);
 
 #ifdef ARDUINO
 // Mail task / news: hand over a university email, a personal email with a date, or a post
@@ -133,8 +141,12 @@ void requestPress(const std::string& action, const std::string& id);
 std::string propose(const Change& c, const std::string& subject, const std::string& fromName, bool post);
 // A kept change, by id.
 bool recordOf(const std::string& id, Record& r);
-// Relay task: one step of the work (a press, or checking one email or post).
+// Relay task: one step of the work (a press, or checking one email or post). One that runs out
+// of memory is put back and a restart is asked for (health.h); it is retried after it.
 void tick(void (*freeLink)());
+// Relay task, right before a planned restart: keep the waiting emails and posts in flash.
+// They are read back (and the file removed) by the first tick after the restart.
+void saveQueue();
 // The kept changes, newest first: {"evt":"school","items":[...]}.
 std::string listJson();
 // Extra STATUS fields: ,"school":{...}

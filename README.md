@@ -11,7 +11,7 @@ The PC is optional. When it is on, a second component phones the user when a Cla
 | Relay | PHP 8.3 on shared hosting, behind a Cloudflare Tunnel |
 | PC tools | Python 3 (FastAPI, Telnyx / Twilio, faster-whisper) |
 | AI | Claude Haiku 5.5 for classification, Claude Sonnet 5.5 for writing and extraction |
-| Tests | 750 host-side firmware checks, plus simulated end-to-end suites for the relay, the USB link and telephony |
+| Tests | 772 host-side firmware checks, plus simulated end-to-end suites for the relay, the USB link and telephony |
 
 ## What it does
 

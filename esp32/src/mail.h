@@ -14,6 +14,8 @@ void runSession(const std::string& user, const std::string& pass);
 void begin();
 
 const char* stateName();
+// Nothing in hand that a restart would lose: not fetching, drafting or sending, and no queued jobs.
+bool quiet();
 uint32_t lastUid();
 bool lastLoginRejected();  // Gmail said the password was wrong: back off longer
 

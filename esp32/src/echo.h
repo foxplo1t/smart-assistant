@@ -83,6 +83,8 @@ bool stopAlarm();
 bool test(const std::string& text);
 // Relay task: alarm repeats and event reminders.
 void tick();
+// The wake-up alarm or its music is still going (a planned restart waits for it).
+bool active();
 // Extra STATUS fields: ,"echo":{...}
 std::string statusFields();
 #endif

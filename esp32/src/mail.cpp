@@ -148,6 +148,12 @@ const char* stateName() {
 }
 uint32_t lastUid() { return lastUidSeen; }
 
+bool quiet() {
+  if (state == State::Fetching || state == State::Drafting || state == State::Sending) return false;
+  std::lock_guard<std::mutex> l(jobMu);
+  return jobs.empty();
+}
+
 bool requestDraft(uint32_t uid, const std::string& notes, long seq) {
   if (uid == 0) return false;
   std::lock_guard<std::mutex> l(jobMu);

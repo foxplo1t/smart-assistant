@@ -26,6 +26,7 @@
 #include "mime.h"
 #include "relay_proto.h"
 #include "news.h"
+#include "health.h"
 #include "school.h"
 #include "sha256.h"
 #include "ota.h"
@@ -652,6 +653,14 @@ static void task(void*) {
     news::tick(closeLink);
     checkSummary();
     ota::relayTick();  // may restart the board into a new firmware
+    {
+      bool outboxEmpty;
+      {
+        std::lock_guard<std::mutex> l(mu);
+        outboxEmpty = outbox.empty();
+      }
+      health::tick(outboxEmpty, school::saveQueue);  // a clean restart when the heap is too broken up
+    }
     bool haveOut;
     {
       std::lock_guard<std::mutex> l(mu);

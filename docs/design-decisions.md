@@ -25,7 +25,7 @@ Each entry records the problem, the decision, the reasoning, and the alternative
 
 **Decision.** Every piece of logic that does not touch hardware (IMAP parsing, MIME and charset decoding, recurrence expansion, time-zone rules, request building, the draft-removal rules, presence decisions) is written as plain C++ without Arduino headers and compiled into a host test binary. Network and hardware code is a thin layer in `#ifdef ARDUINO` blocks.
 
-**Why.** 750 checks run in seconds on the PC and cover the parts most likely to be wrong: Greek charsets, daylight saving transitions, malformed mail, and prompt-injection boundaries. The board then only needs integration testing.
+**Why.** 772 checks run in seconds on the PC and cover the parts most likely to be wrong: Greek charsets, daylight saving transitions, malformed mail, and prompt-injection boundaries. The board then only needs integration testing.
 
 ---
 
@@ -119,6 +119,14 @@ Each entry records the problem, the decision, the reasoning, and the alternative
 **Decision.** Each task records what it is doing in RTC memory that survives a crash reset. After a crash, the board posts the note and the saved core dump summary to Discord. If the same email crashes the board twice, that email is skipped and reported.
 
 **Why.** On an unattended device the first sign of a bug is otherwise silence. This turns a crash loop into a single, specific report.
+
+### D13a. Planned restarts instead of silent failures from heap fragmentation
+
+**Context.** After about eleven hours of uptime, the calendar check began failing with out-of-memory errors although over 100 KB was free: the heap had fragmented, and no single block could hold a calendar reply. The affected announcement was dropped.
+
+**Decision.** Work that runs out of memory is put back in the queue (up to three attempts), the queue is sealed into flash, and the board restarts at the next quiet moment. A nightly restart between 04:00 and 05:00 after a day of uptime keeps fragmentation from building up. Claude replies are streamed into one pre-sized buffer instead of being copied twice.
+
+**Why.** On a 300 KB device without an MMU, compacting the heap is not possible; a clean restart is the reliable way to recover. Gmail catch-up by UID and the sealed queue mean nothing is lost across it. The restart never happens during a firmware probation period, where it would trigger a rollback.
 
 ---
 

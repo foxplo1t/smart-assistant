@@ -60,7 +60,7 @@ Key properties:
 
 ## 2. Firmware structure
 
-The firmware is split into small modules. Every module whose logic can run without hardware (parsing, decisions, request building) is plain C++ and is compiled and tested on the PC (`esp32/hosttest/`, 750 checks).
+The firmware is split into small modules. Every module whose logic can run without hardware (parsing, decisions, request building) is plain C++ and is compiled and tested on the PC (`esp32/hosttest/`, 772 checks).
 
 ```mermaid
 flowchart TB
@@ -93,6 +93,7 @@ flowchart TB
         Store["store: settings in NVS"]
         OTA["ota: signed updates + rollback"]
         Crash["crash: notes that survive a reset"]
+        Health["health: planned restarts"]
         Console["console: USB command line"]
     end
 
@@ -109,7 +110,9 @@ flowchart TB
     Store --> Vault
 ```
 
-Memory is the main constraint on this chip. Each TLS connection costs about 40 KB of RAM, so the design keeps at most two open at once (Gmail plus one of Claude or the relay), `claude_api` serializes all model calls behind one lock, and one email is processed at a time.
+Memory is the main constraint on this chip. Over many hours of TLS connections and large replies the heap fragments, until a calendar reply no longer fits in one free block. When that happens the work is put back rather than dropped, the waiting calendar checks are sealed into flash, and `health.cpp` restarts the board at the next quiet moment (no firmware on probation, no mail being drafted or sent, no Discord messages queued, no wake-up in progress, no model call running). The board also restarts once a night after a day of uptime, and `esp status` reports the largest free block.
+
+Each TLS connection costs about 40 KB of RAM, so the design keeps at most two open at once (Gmail plus one of Claude or the relay), `claude_api` serializes all model calls behind one lock, and one email is processed at a time.
 
 ## 3. Email pipeline
 
@@ -181,7 +184,7 @@ flowchart TD
     W --> U["Undo restores the previous event"]
 ```
 
-Nothing changes in the calendar until the user presses Apply. A change to a single date of a weekly class becomes an exception for that date; a permanent change splits the series so past weeks keep their history.
+Nothing changes in the calendar until the user presses Apply. When one announcement brings several changes (a cancelled lecture and its make-up, for example), they are kept as separate records, so each can be undone, but shown as a single card: Apply makes all of them in order, Skip skips all of them, and Undo reverses them last-first. If one fails part-way, the card says how many were applied and offers to retry the rest or undo the applied ones. A change to a single date of a weekly class becomes an exception for that date; a permanent change splits the series so past weeks keep their history.
 
 ## 6. Morning wake-up on the Echo
 

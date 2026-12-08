@@ -31,6 +31,9 @@ void requestCheck(long seq);
 // Relay task, between polls: runs a check when one is due. May restart the board.
 void relayTick();
 
+// A new firmware not yet confirmed: a restart now would count against it (rollback).
+bool onProbation();
+
 // ,"ota":{"pending":bool,"note":"..."} for STATUS
 std::string statusFields();
 

@@ -52,6 +52,8 @@ static std::string pref(const char* key) {
   return v;
 }
 
+bool onProbation() { return pending; }
+
 void begin() {
   esp_ota_img_states_t st;
   const esp_partition_t* run = esp_ota_get_running_partition();

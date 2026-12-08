@@ -9,6 +9,7 @@
 #include "../src/cal.h"
 #include "../src/drafts.h"
 #include "../src/echo.h"
+#include "../src/health.h"
 #include "../src/home.h"
 #include "../src/imap_parse.h"
 #include "../src/json_lite.h"
@@ -1774,6 +1775,61 @@ static void testEcho() {
   CHECK(json::parse(echo::body("s1", 1765000000, true, {{"el", "Καλημέρα \"φίλε\""}, {"en", "Hi"}}), b));
   CHECK(b.str("id") == "s1" && b.get("alarm")->b && b.get("parts")->arr.size() == 2);
   CHECK_EQ(b.get("parts")->arr[0].str("text"), "Καλημέρα \"φίλε\"");
+
+  // ---- health: planned restarts ----
+  CHECK(!health::shouldRestart(true, 5 * 60, 12, true));            // never in the first 10 minutes
+  CHECK(health::shouldRestart(true, 11 * 60, 12, true));            // out of memory, quiet: restart
+  CHECK(!health::shouldRestart(true, 3600, 12, false));             // ...but only when quiet
+  CHECK(!health::shouldRestart(false, 30 * 3600, 12, true));        // nothing wrong, midday: no
+  CHECK(health::shouldRestart(false, 30 * 3600, 4, true));          // the nightly one, after a day up
+  CHECK(!health::shouldRestart(false, 3 * 3600, 4, true));          // ...not after only 3 hours
+  CHECK(!health::shouldRestart(false, 30 * 3600, 4, false));        // ...and not mid-work
+  CHECK(!health::shouldRestart(false, 30 * 3600, -1, true));        // clock not set: no nightly restart
+
+  // ---- school: the waiting queue survives a restart ----
+  {
+    school::Mail m{"ict.ihu.gr", "", "Νέο \"πρόγραμμα\"", "2026-12-08 UTC", "Γραμμή 1\nΓραμμή 2 </email>", {}, true};
+    m.docs = {"https://www.ict.ihu.gr/a.pdf", "https://www.ict.ihu.gr/b.pdf"};
+    m.tries = 2;
+    school::Mail back;
+    CHECK(school::decodeMail(school::encodeMail(m), back));
+    CHECK_EQ(back.subject, m.subject);
+    CHECK_EQ(back.text, m.text);
+    CHECK(back.docs.size() == 2 && back.docs[1] == "https://www.ict.ihu.gr/b.pdf");
+    CHECK(back.post && !back.personal && back.tries == 2 && back.fromName == "ict.ihu.gr");
+    school::Mail p{"Shop", "shop@x.gr", "Booking", "Mon", "See you", {}, false};
+    p.personal = true;
+    CHECK(school::decodeMail(school::encodeMail(p), back) && back.personal && back.docs.empty() && back.tries == 0);
+    CHECK(!school::decodeMail("not json", back) && !school::decodeMail("{}", back));
+  }
+
+  // ---- school: one card for several changes ----
+  {
+    school::Change a, b;
+    a.op = "cancel";
+    a.target.title = "ADD (Th)";
+    a.target.start = W(2026, 12, 10, 14);
+    a.target.end = W(2026, 12, 10, 17);
+    a.why = "no lecture on Thursday";
+    b.op = "add";
+    b.title = "ADD make-up";
+    b.start = W(2026, 12, 14, 10);
+    b.end = W(2026, 12, 14, 12);
+    b.room = "302";
+    std::vector<std::string> l = school::describeAll({a, b});
+    CHECK(l.size() == 5);
+    CHECK_EQ(l[0], "1) Cancel: ADD (Th)");
+    CHECK_EQ(l[2], "«no lecture on Thursday»");
+    CHECK_EQ(l[3], "2) Add: ADD make-up");
+    CHECK(l[4].find("(302)") != std::string::npos);
+    school::Record r, back;
+    r.id = "14";
+    r.group = "13";
+    r.c = b;
+    CHECK(school::decode(school::encode(r), back) && back.group == "13");
+    r.group.clear();
+    CHECK(school::decode(school::encode(r), back) && back.group.empty());
+  }
 
   // ---- home ----
   uint8_t mac[6];

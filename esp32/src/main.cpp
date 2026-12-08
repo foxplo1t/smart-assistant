@@ -12,6 +12,7 @@
 
 #include "briefing.h"
 #include "echo.h"
+#include "health.h"
 #include "home.h"
 #include "news.h"
 #include "school.h"
@@ -91,6 +92,7 @@ static std::string statusJson() {
   s += home::statusFields();
   s += echo::statusFields();
   s += ",\"heap\":" + std::to_string(ESP.getFreeHeap());
+  s += health::statusFields();
   s += ",\"profile_bytes\":" + std::to_string(profile::size());
   s += ",\"vault\":\"" + std::string(vault::state()) + "\"";
   s += ota::statusFields();

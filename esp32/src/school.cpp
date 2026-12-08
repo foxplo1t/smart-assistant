@@ -29,6 +29,7 @@
 #include "claude_api.h"
 #include "console.h"
 #include "crash.h"
+#include "health.h"
 #include "relay_link.h"
 #include "store.h"
 #include "vault.h"
@@ -405,6 +406,16 @@ std::vector<std::string> describe(const Change& c) {
     return {"Cancel: " + c.target.title, when(c.target.start, c.target.end, c.target.allDay) + at(c.target.location)};
   return {"Move: " + c.target.title, "From: " + when(c.target.start, c.target.end, c.target.allDay) + at(c.target.location),
           "To: " + when(c.start, c.end, c.allDay) + at(c.room.empty() ? c.target.location : c.room)};
+}
+
+std::vector<std::string> describeAll(const std::vector<Change>& cs) {
+  std::vector<std::string> out;
+  for (size_t i = 0; i < cs.size(); i++) {
+    std::vector<std::string> d = describe(cs[i]);
+    for (size_t k = 0; k < d.size(); k++) out.push_back((k == 0 ? std::to_string(i + 1) + ") " : "") + d[k]);
+    if (!cs[i].why.empty()) out.push_back("\xC2\xAB" + mime::truncateUtf8(cs[i].why, 180) + "\xC2\xBB");
+  }
+  return out;
 }
 
 std::vector<echo::Part> spoken(const Change& c, long long now) {
@@ -884,7 +895,7 @@ std::string encode(const Record& r) {
          ",\"sj\":" + q(r.subject) + ",\"fn\":" + q(r.fromName) + ",\"fa\":" + q(r.fromAddr) +
          ",\"nu\":" + q(r.newUid) + ",\"nh\":" + q(r.newHref) + ",\"old\":" + q(r.old) +
          ",\"wk\":" + (c.weekly ? "1" : "0") + ",\"un\":" + n(c.until) + ",\"br\":" + q(rangesText(c.breaks)) +
-         ",\"po\":" + (r.post ? "1" : "0") + ",\"ca\":" + q(c.cal) + "}";
+         ",\"po\":" + (r.post ? "1" : "0") + ",\"ca\":" + q(c.cal) + ",\"gp\":" + q(r.group) + "}";
 }
 
 static long long num(const json::Value& v, const char* k) {
@@ -926,7 +937,38 @@ bool decode(const std::string& s, Record& r) {
   c.breaks = rangesOf(v.str("br"));
   r.post = num(v, "po") != 0;
   c.cal = v.str("ca");
+  r.group = v.str("gp");
   return !r.id.empty() && (c.op == "add" || c.op == "move" || c.op == "cancel" || c.op == "weekly");
+}
+
+std::string encodeMail(const Mail& m) {
+  std::string docs;
+  for (const auto& d : m.docs) docs += (docs.empty() ? "" : "\n") + d;
+  return "{\"fn\":" + q(m.fromName) + ",\"fa\":" + q(m.fromAddr) + ",\"sj\":" + q(m.subject) + ",\"dt\":" + q(m.date) +
+         ",\"tx\":" + q(m.text) + ",\"dc\":" + q(docs) + ",\"po\":" + (m.post ? "1" : "0") +
+         ",\"pe\":" + (m.personal ? "1" : "0") + ",\"tr\":" + n(m.tries) + "}";
+}
+
+bool decodeMail(const std::string& s, Mail& m) {
+  json::Value v;
+  if (!json::parse(s, v) || v.type != json::Value::Obj) return false;
+  m = Mail();
+  m.fromName = v.str("fn");
+  m.fromAddr = v.str("fa");
+  m.subject = v.str("sj");
+  m.date = v.str("dt");
+  m.text = v.str("tx");
+  std::string docs = v.str("dc");
+  for (size_t at = 0; !docs.empty() && at <= docs.size();) {
+    size_t end = docs.find('\n', at);
+    if (end == std::string::npos) end = docs.size();
+    if (end > at) m.docs.push_back(docs.substr(at, end - at));
+    at = end + 1;
+  }
+  m.post = num(v, "po") != 0;
+  m.personal = num(v, "pe") != 0;
+  m.tries = (int)num(v, "tr");
+  return !m.subject.empty() || !m.text.empty();
 }
 
 // ---- on the board ------------------------------------------------------------------------------
@@ -1052,6 +1094,16 @@ static std::vector<relayproto::Button> askButtons(const Record& r) {
 static void show(const Record& r, const std::string& title, std::vector<std::string> lines, const char* color,
                  const std::vector<relayproto::Button>& buttons) {
   std::vector<std::string> all = describe(r.c);
+  all.insert(all.end(), lines.begin(), lines.end());
+  relay::edit("c" + r.id, title, all, color, false, buttons);
+}
+
+// One card for several changes (r: the first one, whose id the card and its buttons carry).
+static void showAll(const Record& r, const std::vector<Record>& members, const std::string& title,
+                    std::vector<std::string> lines, const char* color, const std::vector<relayproto::Button>& buttons) {
+  std::vector<Change> cs;
+  for (const auto& m : members) cs.push_back(m.c);
+  std::vector<std::string> all = describeAll(cs);
   all.insert(all.end(), lines.begin(), lines.end());
   relay::edit("c" + r.id, title, all, color, false, buttons);
 }
@@ -1203,14 +1255,7 @@ static bool undo(Record& r, std::string& why) {
   return ok;
 }
 
-static void handlePress(const Press& p, void (*freeLink)()) {
-  crash::doing("changing the calendar (" + p.action + ")");
-  Record r;
-  if (!load(p.id, r)) {
-    relay::edit("c" + p.id, "Calendar change", {"The board no longer has this change (it keeps the last 20)."},
-                "grey", true);
-    return;
-  }
+static void handleOne(Record& r, const Press& p, void (*freeLink)()) {
   std::string why;
   if (p.action == "calno") {
     if (r.state != 'p') return;
@@ -1260,20 +1305,171 @@ static void handlePress(const Press& p, void (*freeLink)()) {
   }
 }
 
-// Keep a new proposal and show it on Discord.
-static bool post(Record& r) {
+// The changes of one card, in order (a card of one change: just that one).
+static std::vector<Record> membersOf(const Record& lead) {
+  std::vector<Record> out;
+  if (lead.group.empty()) {
+    out.push_back(lead);
+    return out;
+  }
+  long first = atol(lead.group.c_str());
+  for (long id : storedIds()) {
+    if (id < first) continue;
+    Record m;
+    if (load(std::to_string(id), m) && m.group == lead.group) out.push_back(m);
+  }
+  return out;
+}
+
+// A press on a card of several changes: all of them, in order (Undo: last first).
+static void handleGroup(Record& lead, const Press& p, void (*freeLink)()) {
+  std::vector<Record> ms = membersOf(lead);
+  size_t total = ms.size();
+  auto count = [&](char st) {
+    size_t n = 0;
+    for (const auto& m : ms) n += m.state == st;
+    return n;
+  };
+  if (p.action == "calno") {
+    if (count('p') == 0) return;
+    for (auto& m : ms)
+      if (m.state == 'p') {
+        m.state = 's';
+        save(m);
+      }
+    showAll(lead, ms, "Calendar not changed", {"Skipped. Press Apply if you change your mind."}, "grey",
+            {{"calok:" + lead.id, "Apply", "secondary"}});
+    return;
+  }
+  freeLink();
+  std::string why;
+  if (p.action == "calok") {
+    if (count('p') + count('s') == 0) return;  // pressed twice, or all applied
+    size_t done = 0;
+    for (auto& m : ms) {
+      if (m.state != 'p' && m.state != 's') continue;
+      if (m.state == 's') {
+        m.state = 'p';
+        save(m);
+      }
+      if (!apply(m, why)) {
+        size_t ok = count('a');
+        std::vector<relayproto::Button> b = {{"calok:" + lead.id, "Try again", "success"}};
+        if (ok) b.push_back({"calundo:" + lead.id, "Undo the applied ones", "secondary"});
+        else b.push_back({"calno:" + lead.id, "Skip", "secondary"});
+        showAll(lead, ms, "Couldn't change the whole calendar",
+                {std::to_string(ok) + " of " + std::to_string(total) + " changes applied.", "Problem: " + why},
+                "orange", b);
+        setError("apply " + m.id + ": " + why);
+        if (done) briefing::requestRefresh();
+        return;
+      }
+      m.state = 'a';
+      save(m);
+      done++;
+      std::lock_guard<std::mutex> l(mu);
+      applied++;
+    }
+    bool oneCal = true;
+    for (const auto& m : ms) oneCal = oneCal && calOf(m) == calOf(lead);
+    showAll(lead, ms, "Calendar updated",
+            {"Done: all " + std::to_string(total) + " changes are in your " +
+             (oneCal ? "\"" + calOf(lead) + "\" calendar." : std::string("calendars."))},
+            "green",
+            {{"calundo:" + lead.id, "Undo", "secondary"}});
+    briefing::requestRefresh();
+    console::emit("{\"evt\":\"school\",\"did\":\"applied\",\"id\":\"" + lead.id + "\",\"changes\":" +
+                  std::to_string(done) + "}");
+    return;
+  }
+  if (p.action == "calundo") {
+    if (count('a') == 0) return;
+    for (size_t k = ms.size(); k-- > 0;) {
+      Record& m = ms[k];
+      if (m.state != 'a') continue;
+      if (!undo(m, why)) {
+        showAll(lead, ms, "Couldn't undo every change",
+                {std::to_string(count('a')) + " of " + std::to_string(total) + " changes still applied.", "Problem: " + why},
+                "orange", {{"calundo:" + lead.id, "Undo", "secondary"}});
+        setError("undo " + m.id + ": " + why);
+        briefing::requestRefresh();
+        return;
+      }
+      m.state = 'p';
+      save(m);
+    }
+    showAll(lead, ms, "Changes undone", {"Your calendar is as it was. Press Apply to make the changes after all."},
+            "grey", askButtons(lead));
+    briefing::requestRefresh();
+    console::emit("{\"evt\":\"school\",\"did\":\"undone\",\"id\":\"" + lead.id + "\"}");
+  }
+}
+
+static void handlePress(const Press& p, void (*freeLink)()) {
+  crash::doing("changing the calendar (" + p.action + ")");
+  Record r;
+  if (!load(p.id, r)) {
+    relay::edit("c" + p.id, "Calendar change", {"The board no longer has this change (it keeps the last 20)."},
+                "grey", true);
+    return;
+  }
+  // A press on one change of a merged card (from the PC, by its id) acts on the whole card.
+  if (!r.group.empty() && r.group != r.id) {
+    Record lead;
+    if (load(r.group, lead)) r = lead;
+  }
+  if (r.group.empty()) handleOne(r, p, freeLink);
+  else handleGroup(r, p, freeLink);
+}
+
+// Keep a new proposal in flash (gives it its id).
+static bool keep(Record& r) {
   r.id = newId();
+  if (r.group == "self") r.group = r.id;
   if (!save(r)) {
     setError("couldn't save the change in flash");
     r.id.clear();
     return false;
   }
-  {
-    std::lock_guard<std::mutex> l(mu);
-    proposed++;
-  }
+  std::lock_guard<std::mutex> l(mu);
+  proposed++;
+  return true;
+}
+
+// Keep a new proposal and show it on Discord.
+static bool post(Record& r) {
+  if (!keep(r)) return false;
   relay::notify("c" + r.id, "Change your calendar?", describe(r.c), askButtons(r), extraOf(r, "blue"));
   echo::say("calendar change", spoken(r.c, time(nullptr)));
+  return true;
+}
+
+// Several changes from one email: kept one by one (each can be undone), shown as one card whose
+// Apply / Skip / Undo act on all of them.
+static bool postAll(std::vector<Record>& rs) {
+  if (rs.size() == 1) return post(rs[0]);
+  rs[0].group = "self";
+  if (!keep(rs[0])) return false;
+  for (size_t i = 1; i < rs.size(); i++) {
+    rs[i].group = rs[0].id;
+    if (!keep(rs[i])) {
+      rs.resize(i);
+      break;
+    }
+  }
+  std::vector<Change> cs;
+  for (const auto& r : rs) cs.push_back(r.c);
+  relayproto::Extra x = extraOf(rs[0], "blue");
+  x.quote.clear();  // each change has its own quote in the lines
+  relay::notify("c" + rs[0].id, "Change your calendar? (" + std::to_string(rs.size()) + " changes)", describeAll(cs),
+                askButtons(rs[0]), x);
+  std::vector<echo::Part> say;
+  say.push_back(echo::part("Από το ίδιο μήνυμα, " + echo::number((int)rs.size(), true) + " αλλαγές στο ημερολόγιο."));
+  for (const auto& r : rs) {
+    std::vector<echo::Part> one = spoken(r.c, time(nullptr));
+    say.insert(say.end(), one.begin(), one.end());
+  }
+  echo::say("calendar change", say);
   return true;
 }
 
@@ -1361,6 +1557,7 @@ static void check(const Mail& m, void (*freeLink)()) {
     return;
   }
   setError("");
+  std::vector<Record> rs;
   for (const auto& c : changes) {
     Record r;
     r.c = c;
@@ -1368,13 +1565,68 @@ static void check(const Mail& m, void (*freeLink)()) {
     r.fromName = writer::cleanLine(m.fromName, 80);
     r.fromAddr = writer::cleanLine(m.fromAddr, 120);
     r.post = m.post;
-    if (!post(r)) return;
+    rs.push_back(r);
   }
+  if (!rs.empty() && !postAll(rs)) return;
   console::emit("{\"evt\":\"school\",\"did\":\"checked\",\"changes\":" + std::to_string(changes.size()) +
                 ",\"events\":" + std::to_string(slots.size()) + "}");
 }
 
+static const char* QUEUE_FILE = "/scqueue.dat";
+static const int TRIES_MAX = 3;  // checks of one email that may run out of memory before it's given up
+static bool queueLoaded = false;
+static uint32_t resumeAt = 0;  // after running out of memory: wait (for the restart) instead of retrying at once
+
+void saveQueue() {
+  std::string all;
+  {
+    std::lock_guard<std::mutex> l(mu);
+    for (const auto& m : mails) all += encodeMail(m) + "\n";
+  }
+  if (all.empty()) {
+    LittleFS.remove(QUEUE_FILE);
+    return;
+  }
+  std::string sealed = vault::seal(all);
+  File f = LittleFS.open(QUEUE_FILE, "w");
+  if (!f) return;
+  f.write((const uint8_t*)sealed.data(), sealed.size());
+  f.close();
+}
+
+static void loadQueue() {
+  queueLoaded = true;
+  if (!LittleFS.exists(QUEUE_FILE)) return;
+  File f = LittleFS.open(QUEUE_FILE, "r");
+  std::string s;
+  if (f) {
+    size_t size = std::min<size_t>(f.size(), 64 * 1024);
+    s.resize(size);
+    s.resize(size ? f.read((uint8_t*)&s[0], size) : 0);
+    f.close();
+  }
+  LittleFS.remove(QUEUE_FILE);  // read once: a bad file never blocks the queue
+  std::string plain;
+  if (s.empty() || !vault::open(s, plain)) return;
+  size_t got = 0;
+  std::lock_guard<std::mutex> l(mu);
+  for (size_t at = 0; at < plain.size();) {
+    size_t end = plain.find('\n', at);
+    if (end == std::string::npos) end = plain.size();
+    Mail m;
+    if (decodeMail(plain.substr(at, end - at), m) && mails.size() < MAILS_MAX) {
+      mails.push_back(m);
+      got++;
+    }
+    at = end + 1;
+  }
+  if (got) console::emit("{\"evt\":\"school\",\"did\":\"restored\",\"waiting\":" + std::to_string(got) + "}");
+}
+
 void tick(void (*freeLink)()) {
+  if (!queueLoaded) loadQueue();
+  if (resumeAt && (int32_t)(millis() - resumeAt) < 0) return;
+  resumeAt = 0;
   Press p;
   Mail m;
   bool havePress = false, haveMail = false;
@@ -1390,15 +1642,32 @@ void tick(void (*freeLink)()) {
       haveMail = true;
     }
   }
-  // Out of memory (a big reply at a bad moment): report it rather than crash the board.
+  // Out of memory (the heap broken into small pieces after hours of running): put the work back
+  // and have the board restart cleanly; the queue is kept in flash across it (saveQueue).
+  bool outOfMemory = false;
   try {
     if (havePress) handlePress(p, freeLink);
     else if (haveMail) check(m, freeLink);
   } catch (const std::bad_alloc&) {
-    setError(std::string("ran out of memory ") + (havePress ? "changing the calendar" : "checking an email"));
+    outOfMemory = true;
   } catch (const std::exception& e) {
     setError(std::string("stopped: ") + e.what());
   }
+  if (!outOfMemory) return;
+  bool retry = havePress || m.tries + 1 < TRIES_MAX;
+  if (retry) {
+    std::lock_guard<std::mutex> l(mu);
+    if (havePress) {
+      presses.push_front(p);
+    } else {
+      m.tries++;
+      mails.push_front(m);
+    }
+  }
+  setError(std::string("ran out of memory ") + (havePress ? "changing the calendar" : "checking an email") +
+           (retry ? "; it is retried after a restart" : "; given up after a restart didn't help"));
+  resumeAt = millis() + 10UL * 60 * 1000;
+  health::requestRestart("out of memory in the calendar check");
 }
 
 std::string listJson() {

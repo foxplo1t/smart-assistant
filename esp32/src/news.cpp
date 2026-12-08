@@ -24,6 +24,7 @@
 #include "briefing.h"
 #include "console.h"
 #include "crash.h"
+#include "health.h"
 #include "relay_link.h"
 #include "school.h"
 #include "store.h"
@@ -652,9 +653,10 @@ void tick(void (*freeLink)()) {
     }
   } catch (const std::bad_alloc&) {
     std::lock_guard<std::mutex> l(mu);
-    postsErr = "ran out of memory reading the site";
+    postsErr = "ran out of memory reading the site; the board restarts when it's quiet";
     nextPosts = now + RETRY;
     nextExams = std::max(nextExams, now + RETRY);
+    health::requestRestart("out of memory reading the department site");
   }
 }
 

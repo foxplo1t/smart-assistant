@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCES = [ROOT / "hosttest" / "test_main.cpp"] + [ROOT / "src" / f for f in
            ("mime.cpp", "imap_parse.cpp", "body.cpp", "json_lite.cpp", "sorter.cpp", "sha256.cpp",
             "relay_proto.cpp", "writer.cpp", "smtp.cpp", "drafts.cpp", "cal.cpp", "school.cpp", "news.cpp",
-            "echo.cpp", "home.cpp")]
+            "echo.cpp", "home.cpp", "health.cpp")]
 
 
 def main():

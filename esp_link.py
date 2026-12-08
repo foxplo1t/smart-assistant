@@ -500,7 +500,14 @@ def cmd_status(board):
         out("Storage   " + {"on": "encrypted with the chip's hidden key (eFuse)",
                             "no_key": "NOT encrypted: no key burned (python manage.py esp vault burn --yes)",
                             "broken": "PROBLEM: a key is burned but the board can't use it"}.get(ev["vault"], ev["vault"]))
-    out(f"Memory    {ev.get('heap')} bytes free")
+    line = f"Memory    {ev.get('heap')} bytes free"
+    if ev.get("heap_block"):
+        line += f", largest block {ev['heap_block']} bytes"
+    if ev.get("restart_wanted"):
+        line += " (a clean restart is waiting for a quiet moment)"
+    out(line)
+    if ev.get("planned_restart"):
+        out(f"          last planned restart: {ev['planned_restart']}")
     if ev.get("reset") is not None:
         why = {"crash": "a CRASH", "watchdog": "a WATCHDOG reset", "brownout": "a power dip (brownout)",
                "power_on": "power on / flashing", "restart": "a restart command", "reset_button": "the reset button"}
