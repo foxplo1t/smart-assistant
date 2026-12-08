@@ -19,10 +19,12 @@ static const char* KEYS[] = {"wifi_ssid", "wifi_pass", "imap_user", "imap_pass"}
 // iCloud address and an app-specific password, to read the calendar. brief: morning briefing
 // times ("08:00,60,06:30" or "off"). wx: "latitude,longitude" for the weather. phone_mac: your
 // phone's Wi-Fi address (home.h). echo: the hours the Echo may speak, "10:00-22:10" (echo.h).
-static const char* OPTIONAL_KEYS[] = {"api_key",  "vip",         "relay_url", "relay_secret", "muted",
-                                      "paused",   "style",       "ai_cap",    "discord_pk",   "discord_app",
-                                      "owner_id", "cal_user",    "cal_pass",  "brief",        "wx",
-                                      "exams",    "phone_mac",   "echo"};
+// imap_user2/imap_pass2, imap_user3/imap_pass3: up to two more Gmail accounts (accounts.h).
+static const char* OPTIONAL_KEYS[] = {"api_key",  "vip",         "relay_url",  "relay_secret", "muted",
+                                      "paused",   "style",       "ai_cap",     "discord_pk",   "discord_app",
+                                      "owner_id", "cal_user",    "cal_pass",   "brief",        "wx",
+                                      "exams",    "phone_mac",   "echo",       "imap_user2",   "imap_pass2",
+                                      "imap_user3", "imap_pass3"};
 
 bool isSettingKey(const char* key) {
   for (const char* k : KEYS)
@@ -76,20 +78,25 @@ std::string missingSettings() {
   return out;
 }
 
-void loadPosition(uint32_t& uidValidity, uint32_t& lastUid) {
+// The main account keeps the names it always had ("uidv", "last"), so an update doesn't lose its place.
+static std::string posKey(const char* name, int account) {
+  return account <= 0 ? std::string(name) : std::string(name) + std::to_string(account + 1);
+}
+
+void loadPosition(int account, uint32_t& uidValidity, uint32_t& lastUid) {
   Preferences p;
   uidValidity = lastUid = 0;
   if (!p.begin(POSITION_NS, true)) return;
-  uidValidity = p.getUInt("uidv", 0);
-  lastUid = p.getUInt("last", 0);
+  uidValidity = p.getUInt(posKey("uidv", account).c_str(), 0);
+  lastUid = p.getUInt(posKey("last", account).c_str(), 0);
   p.end();
 }
 
-void savePosition(uint32_t uidValidity, uint32_t lastUid) {
+void savePosition(int account, uint32_t uidValidity, uint32_t lastUid) {
   Preferences p;
   if (!p.begin(POSITION_NS, false)) return;
-  p.putUInt("uidv", uidValidity);
-  p.putUInt("last", lastUid);
+  p.putUInt(posKey("uidv", account).c_str(), uidValidity);
+  p.putUInt(posKey("last", account).c_str(), lastUid);
   p.end();
 }
 

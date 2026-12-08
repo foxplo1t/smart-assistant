@@ -729,7 +729,8 @@ void edit(const std::string& id, const std::string& title, const std::vector<std
 }
 
 void noteEmail(uint32_t uid, const std::string& fromName, const std::string& addr, const std::string& subject,
-               const std::string& category, const std::string& summary, bool vip, bool drafted) {
+               const std::string& category, const std::string& summary, bool vip, bool drafted,
+               const std::string& account) {
   bool on = configured();
   std::lock_guard<std::mutex> l(mu);
   if (!addr.empty()) {
@@ -759,6 +760,7 @@ void noteEmail(uint32_t uid, const std::string& fromName, const std::string& add
     std::string id = "u" + std::to_string(uid);
     relayproto::Extra extra{fromName, addr, "red", {{"Subject", subject.empty() ? "(none)" : subject}}};
     if (addr.empty()) extra.fields.insert(extra.fields.begin(), {"From", fromName.empty() ? "(unknown)" : fromName});
+    if (!account.empty()) extra.fields.push_back({"Account", account});
     enqueueLocked(id, relayproto::sendBody(id, vip ? "Urgent email (VIP sender)" : "Urgent email", lines, buttons,
                                            extra));
   }

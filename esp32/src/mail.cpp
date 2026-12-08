@@ -7,11 +7,13 @@
 #include <time.h>
 
 #include <algorithm>
+#include <atomic>
 #include <deque>
 #include <mutex>
 #include <utility>
 #include <vector>
 
+#include "accounts.h"
 #include "body.h"
 #include "briefing.h"
 #include "budget.h"
@@ -51,7 +53,7 @@ static const size_t MAX_RESPONSE = 64 * 1024;
 static const uint32_t FETCH_BYTES = 8192;    // first 8 KB of the text part
 static const size_t TEXT_MAX = 6000;         // bytes of clean text sent to Haiku
 static const size_t RECENT_MAX = 30;
-static const size_t JOBS_MAX = 5;            // draft/send requests waiting (Discord buttons, the PC)
+static const size_t JOBS_MAX = 8;            // draft/send requests waiting (Discord buttons, the PC)
 static const size_t SENDABLE_MAX = 20;       // reply drafts the Send button can still send
 static const uint32_t CONFIRM_MS = 10UL * 60 * 1000;  // "Yes, send" must follow "Send" within this
 static const char* HEADER_FIELDS = "FROM SUBJECT DATE LIST-UNSUBSCRIBE LIST-ID PRECEDENCE MESSAGE-ID REFERENCES REPLY-TO";
@@ -74,15 +76,37 @@ static const size_t HISTORY_MAX = 3;       // earlier messages of a conversation
 static const size_t PAST_MAX = 4;          // earlier emails with the same person, other conversations
 static const char* BOARD_MARK = "@mail-board.local>";  // in the Message-ID of every draft the board writes
 static const long long DRAFT_EXPIRE_S = 3LL * 24 * 3600;  // an untouched, unsent board draft goes after 3 days
-static uint32_t lastExpiryCheck = 0;
+static uint32_t lastExpiryCheck[accounts::MAX] = {0};
+
+// More than one account (accounts.h). The session's own state above (myAddr, draftsBox, ...) is
+// for the account `cur`; what has to outlive a session is kept per account here.
+static const uint32_t POLL_MS = 5UL * 60 * 1000;            // an extra account is checked this often
+static const uint32_t REJECTED_POLL_MS = 30UL * 60 * 1000;  // ... or this, after Gmail refused its password
+static const uint32_t FAILED_HOLD_MS = 2UL * 60 * 1000;     // after a failed check, a button waits this long
+static int cur = 0;            // the account of this session
+static bool multi = false;     // more than one account is set up: cards say which one
+static bool handover = false;  // the main session ended so another account could be checked
+static std::string sessionErr; // the last problem in this session, for the status
+static std::atomic<bool> isSetUp[accounts::MAX];  // which accounts are set up (cached: NVS is slow)
+struct Account {
+  uint32_t nextAt = 0;     // millis() of the next check (extra accounts)
+  uint32_t holdUntil = 0;  // after a failed check, waiting buttons don't force one before this
+  uint32_t lastUid = 0;    // the last email handled
+  long long checkedAt = 0; // unix time of the last good check
+  bool rejected = false;   // Gmail refused the app password
+  bool told = false;       // ... and Discord was told
+  std::string error;       // why the last check failed ("" = it worked)
+};
+static Account acct[accounts::MAX];
 
 struct Job {
   bool send = false;  // false: write a draft of inbox email `uid`; true: send draft `token`
   bool tidy = false;  // remove duplicate board drafts from Gmail Drafts
   bool skip = false;  // "Don't reply": remove the board's draft `token`
-  uint32_t uid = 0;
+  uint32_t uid = 0;  // the email's ref (accounts.h)
   std::string notes, token;
   long seq = 0;  // relay event to answer, 0 = asked over USB
+  int acct = 0;  // the account whose session does it
 };
 // A reply draft the board saved, which the Send button may send.
 struct Sendable {
@@ -91,8 +115,10 @@ struct Sendable {
   std::string msgId;   // the Discord "Reply draft" message (relay id), to edit it later
   std::string askId;   // the open "Send this reply?" message, if any (RAM only)
   long long made = 0;  // when the draft was saved (unix time), for expiry
-  uint32_t inboxUid = 0, draftsValidity = 0, draftUid = 0, armedAt = 0;
+  uint32_t inboxUid = 0;  // the email it answers: its ref (accounts.h)
+  uint32_t draftsValidity = 0, draftUid = 0, armedAt = 0;
   bool armed = false, queued = false;
+  int acct = 0;  // the account whose Gmail Drafts holds it
 };
 static std::mutex jobMu;  // guards jobs and sendables
 static std::deque<Job> jobs;
@@ -122,10 +148,25 @@ static std::vector<Sendable> takeSendablesLocked(const std::vector<size_t>& pick
   return out;
 }
 
-static std::vector<drafts::Entry> entriesLocked() {
-  std::vector<drafts::Entry> es;
-  for (const auto& s : sendables) es.push_back(entryOf(s));
-  return es;
+// This session's account's drafts: their entries, and their places in `sendables`. Caller holds jobMu.
+static std::vector<size_t> mineLocked(std::vector<drafts::Entry>& es) {
+  std::vector<size_t> at;
+  es.clear();
+  for (size_t i = 0; i < sendables.size(); i++)
+    if (sendables[i].acct == cur) {
+      at.push_back(i);
+      es.push_back(entryOf(sendables[i]));
+    }
+  return at;
+}
+
+// Places in `sendables` (ascending) of the entries picked among mineLocked()'s.
+static std::vector<size_t> placesOf(const std::vector<size_t>& at, const std::vector<size_t>& pick) {
+  std::vector<size_t> out;
+  for (size_t k : pick)
+    if (k < at.size()) out.push_back(at[k]);
+  std::sort(out.begin(), out.end());
+  return out;
 }
 
 static WiFiClientSecure tls;
@@ -146,7 +187,86 @@ const char* stateName() {
   }
   return "?";
 }
-uint32_t lastUid() { return lastUidSeen; }
+uint32_t lastUid() { return cur == 0 ? lastUidSeen : acct[0].lastUid; }
+bool handedOver() { return handover; }
+
+static void readAccounts() {
+  int n = 0;
+  for (int a = 0; a < accounts::MAX; a++) {
+    isSetUp[a] = store::hasSetting(accounts::userKey(a)) && store::hasSetting(accounts::passKey(a));
+    if (isSetUp[a]) n++;
+  }
+  multi = n > 1;
+}
+
+// The extra account to check now. Uses the cached settings, so it's cheap enough to ask every second.
+static int dueExtra() {
+  std::vector<accounts::Slot> slots(accounts::MAX);
+  uint32_t now = millis();
+  {
+    std::lock_guard<std::mutex> l(jobMu);
+    for (const auto& j : jobs)
+      if (j.acct > 0 && j.acct < accounts::MAX) slots[j.acct].jobs = true;
+  }
+  for (int a = 1; a < accounts::MAX; a++) {
+    slots[a].configured = isSetUp[a];
+    slots[a].nextAt = acct[a].nextAt;
+    if ((int32_t)(now - acct[a].holdUntil) < 0) slots[a].jobs = false;
+  }
+  return accounts::nextDue(slots, now);
+}
+
+int dueAccount() { return dueExtra(); }
+
+// Jobs that can't be done (the account's login was refused, or it was removed): answered and dropped.
+static void dropJobs(int a, const std::string& why) {
+  std::vector<Job> gone;
+  {
+    std::lock_guard<std::mutex> l(jobMu);
+    for (auto it = jobs.begin(); it != jobs.end();) {
+      if (it->acct == a) {
+        gone.push_back(*it);
+        it = jobs.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    for (auto& d : sendables)
+      if (d.acct == a) d.queued = d.armed = false;
+  }
+  for (const auto& j : gone)
+    if (j.seq > 0) relay::notify("k" + std::to_string(j.seq), "Not done", {why}, {}, {"", "", "orange", {}});
+}
+
+void settingsChanged() {
+  readAccounts();
+  for (int a = 0; a < accounts::MAX; a++) {
+    acct[a].nextAt = millis();
+    acct[a].holdUntil = 0;
+    acct[a].rejected = acct[a].told = false;
+    acct[a].error.clear();
+    if (!isSetUp[a]) dropJobs(a, "That Gmail account is no longer set up on the board.");
+  }
+}
+
+std::string accountsStatus() {
+  std::string out;
+  long long now = (long long)time(nullptr);
+  for (int a = 1; a < accounts::MAX; a++) {
+    if (!isSetUp[a]) continue;
+    const Account& x = acct[a];
+    const char* st = x.rejected ? "rejected" : !x.error.empty() ? "error" : x.checkedAt ? "ok" : "waiting";
+    out += std::string(out.empty() ? "" : ",") + "{\"n\":" + std::to_string(a + 1) + ",\"user\":\"" +
+           mime::jsonEscape(mime::maskEmail(store::getSetting(accounts::userKey(a)))) + "\",\"state\":\"" + st +
+           "\",\"last_uid\":" + std::to_string(x.lastUid);
+    if (x.checkedAt && now > x.checkedAt) out += ",\"checked_s\":" + std::to_string(now - x.checkedAt);
+    long left = (long)(int32_t)(x.nextAt - millis());
+    out += ",\"next_s\":" + std::to_string(left > 0 ? left / 1000 : 0);
+    if (!x.error.empty()) out += ",\"err\":\"" + mime::jsonEscape(mime::truncateUtf8(x.error, 160)) + "\"";
+    out += "}";
+  }
+  return out.empty() ? "" : ",\"accounts\":[" + out + "]";
+}
 
 bool quiet() {
   if (state == State::Fetching || state == State::Drafting || state == State::Sending) return false;
@@ -155,10 +275,12 @@ bool quiet() {
 }
 
 bool requestDraft(uint32_t uid, const std::string& notes, long seq) {
-  if (uid == 0) return false;
+  int a = accounts::of(uid);
+  if (a < 0 || !isSetUp[a]) return false;
   std::lock_guard<std::mutex> l(jobMu);
   if (jobs.size() >= JOBS_MAX) return false;
   Job j;
+  j.acct = a;
   j.uid = uid;
   j.notes = notes;
   j.seq = seq;
@@ -179,7 +301,8 @@ static void saveSendablesLocked() {
   for (const auto& d : sendables)
     s += oneLine(d.token) + "\t" + oneLine(d.to) + "\t" + oneLine(d.toName) + "\t" + oneLine(d.subject) + "\t" +
          std::to_string(d.inboxUid) + "\t" + std::to_string(d.draftsValidity) + "\t" + std::to_string(d.draftUid) +
-         "\t" + oneLine(d.thread) + "\t" + oneLine(d.msgId) + "\t" + std::to_string(d.made) + "\n";
+         "\t" + oneLine(d.thread) + "\t" + oneLine(d.msgId) + "\t" + std::to_string(d.made) + "\t" +
+         std::to_string(d.acct) + "\n";
   Preferences p;
   if (p.begin("mail", false)) {
     std::string sealed = vault::seal(s);
@@ -189,6 +312,7 @@ static void saveSendablesLocked() {
 }
 
 void begin() {
+  readAccounts();
   Preferences p;
   if (!p.begin("mail", true)) return;
   size_t n = p.getBytesLength("sendables");
@@ -208,7 +332,7 @@ void begin() {
         f.push_back(s.substr(a, k - a));
         a = k + 1;
       }
-    if ((f.size() == 7 || f.size() == 9 || f.size() == 10) && f[0].size() == 8) {
+    if ((f.size() == 7 || f.size() == 9 || f.size() == 10 || f.size() == 11) && f[0].size() == 8) {
       Sendable d;
       d.token = f[0];
       d.to = f[1];
@@ -221,8 +345,10 @@ void begin() {
         d.thread = f[7];
         d.msgId = f[8];
       }
-      if (f.size() == 10) d.made = atoll(f[9].c_str());
-      if (d.draftUid && d.draftsValidity && !d.to.empty()) sendables.push_back(d);
+      if (f.size() >= 10) d.made = atoll(f[9].c_str());
+      if (f.size() == 11) d.acct = atoi(f[10].c_str());
+      if (d.draftUid && d.draftsValidity && !d.to.empty() && d.acct >= 0 && d.acct < accounts::MAX)
+        sendables.push_back(d);
     }
     i = nl + 1;
   }
@@ -249,7 +375,7 @@ bool armSend(const std::string& token, const std::string& askId, SendInfo& info)
 SendAsk requestSend(const std::string& token, long seq, std::string& askId) {
   std::lock_guard<std::mutex> l(jobMu);
   Sendable* s = findSendableLocked(token);
-  if (!s) return SendAsk::Unknown;
+  if (!s || !isSetUp[s->acct]) return SendAsk::Unknown;
   askId = s->askId;
   if (s->queued) return SendAsk::AlreadyQueued;
   if (!s->armed || millis() - s->armedAt > CONFIRM_MS) return SendAsk::NotArmed;
@@ -257,6 +383,7 @@ SendAsk requestSend(const std::string& token, long seq, std::string& askId) {
   s->queued = true;
   Job j;
   j.send = true;
+  j.acct = s->acct;
   j.token = token;
   j.seq = seq;
   jobs.push_back(j);
@@ -275,11 +402,17 @@ std::string cancelSend(const std::string& token) {
 
 bool requestTidy(long seq) {
   std::lock_guard<std::mutex> l(jobMu);
-  if (jobs.size() >= JOBS_MAX) return false;
-  Job j;
-  j.tidy = true;
-  j.seq = seq;
-  jobs.push_back(j);
+  std::vector<int> which;
+  for (int a = 0; a < accounts::MAX; a++)
+    if (isSetUp[a]) which.push_back(a);
+  if (which.empty() || jobs.size() + which.size() > JOBS_MAX) return false;
+  for (int a : which) {  // one per account: each runs in that account's session
+    Job j;
+    j.tidy = true;
+    j.acct = a;
+    j.seq = seq;
+    jobs.push_back(j);
+  }
   return true;
 }
 
@@ -289,22 +422,26 @@ SkipAsk requestSkip(const std::string& token, uint32_t inboxUid, long seq) {
   if (!s && inboxUid)
     for (auto& d : sendables)
       if (d.inboxUid == inboxUid) s = &d;  // the newest one for that email
-  if (!s) return SkipAsk::Unknown;
+  if (!s || !isSetUp[s->acct]) return SkipAsk::Unknown;
   if (s->queued) return SkipAsk::Sending;  // being sent or removed already
   if (jobs.size() >= JOBS_MAX) return SkipAsk::Busy;
   s->queued = true;  // Send can't start on it any more
   s->armed = false;
   Job j;
   j.skip = true;
+  j.acct = s->acct;
   j.token = s->token;
   j.seq = seq;
   jobs.push_back(j);
   return SkipAsk::Queued;
 }
 
+// Jobs waiting for this session's account.
 static bool jobsWaiting() {
   std::lock_guard<std::mutex> l(jobMu);
-  return !jobs.empty();
+  for (const auto& j : jobs)
+    if (j.acct == cur) return true;
+  return false;
 }
 bool lastLoginRejected() { return loginRejected; }
 
@@ -404,6 +541,7 @@ static ReadResult readResponse(std::string line, std::string& out) {
 
 // Report a problem, unless the session is ending because new settings arrived.
 static void sessionError(const char* where, const std::string& msg) {
+  sessionErr = msg;
   if (!console::reconnectRequested) console::error(where, msg);
 }
 
@@ -433,6 +571,7 @@ static void report(uint32_t uid, const sorter::Email& e, const sorter::Result& r
                   ",\"drafted\":" + (drafted ? "true" : "false") +
                   ",\"note\":\"" + jsonEscape(truncateUtf8(r.note, 200)) +
                   "\",\"tok_in\":" + std::to_string(r.tokIn) + ",\"tok_out\":" + std::to_string(r.tokOut);
+  if (cur > 0) f += ",\"acct\":" + std::to_string(cur + 1);
   console::emit("{\"evt\":\"mail\"," + f + "}");
   recent.push_back(f);
   while (recent.size() > RECENT_MAX) recent.pop_front();
@@ -548,6 +687,12 @@ static writer::Original original(const Pending& m, const sorter::Email& e) {
 static std::string lower(std::string s) {
   for (auto& c : s) c = (char)tolower((unsigned char)c);
   return s;
+}
+
+// Card fields, plus which account it's about when there is more than one.
+static std::vector<relayproto::Field> withAccount(std::vector<relayproto::Field> fields) {
+  if (multi && !myAddr.empty()) fields.push_back({"Account", myAddr});
+  return fields;
 }
 
 // ---- drafts ------------------------------------------------------------------
@@ -798,10 +943,13 @@ static bool makeDraft(uint32_t uid, writer::Original o, const std::string& notes
         s.inboxUid = uid;
         s.draftsValidity = boxValidity;
         s.draftUid = draftUid;
+        s.acct = cur;
         std::lock_guard<std::mutex> l(jobMu);
         // One board draft per conversation: the older ones (same thread, same
-        // email, or same person and subject) are replaced, unless being sent.
-        replaced = takeSendablesLocked(drafts::replacedBy(entriesLocked(), entryOf(s)));
+        // email, or same person and subject) in this account are replaced, unless being sent.
+        std::vector<drafts::Entry> es;
+        std::vector<size_t> at = mineLocked(es);
+        replaced = takeSendablesLocked(placesOf(at, drafts::replacedBy(es, entryOf(s))));
         if (sendables.size() >= SENDABLE_MAX) sendables.pop_front();
         sendables.push_back(s);
         saveSendablesLocked();
@@ -868,10 +1016,10 @@ static bool makeDraft(uint32_t uid, writer::Original o, const std::string& notes
     if (!token.empty()) buttons.push_back({"skip:" + token, "Don't reply", "secondary"});
     std::string id = !msgId.empty() ? msgId : seq > 0 ? "k" + std::to_string(seq) : "d" + u;
     relay::notify(id, "Reply draft", lines, buttons,
-                  {name, to, "green", {{"Subject", subject}}, body});
+                  {name, to, "green", withAccount({{"Subject", subject}}), body});
   } else if (seq > 0) {
     relay::notify("k" + std::to_string(seq), "No draft saved", {mime::truncateUtf8(note, 300)}, {},
-                  {name, to, "orange", {{"Subject", subject}}});
+                  {name, to, "orange", withAccount({{"Subject", subject}})});
   } else if (automatic) {
     // It needs a reply but no draft could be made: say so, with the buttons to try again.
     relay::rememberSender(uid, o.fromAddr);
@@ -880,7 +1028,7 @@ static bool makeDraft(uint32_t uid, writer::Original o, const std::string& notes
     if (!o.fromAddr.empty()) buttons.push_back({"mute:" + u, "Mute sender", "secondary"});
     buttons.push_back({"skip:n" + u, "Don't reply", "secondary"});
     relay::notify("n" + u, "Needs a reply", {"No draft was saved: " + mime::truncateUtf8(note, 300)}, buttons,
-                  {o.fromName, o.fromAddr, "orange", {{"Subject", o.subject.empty() ? "(none)" : o.subject}}});
+                  {o.fromName, o.fromAddr, "orange", withAccount({{"Subject", o.subject.empty() ? "(none)" : o.subject}})});
   }
   state = before;
   return ok;
@@ -1070,7 +1218,7 @@ static void tidyJob(const Job& j) {
   if (deleted) {
     std::lock_guard<std::mutex> l(jobMu);
     for (auto it = sendables.begin(); it != sendables.end();) {
-      if (std::find(del.begin(), del.end(), it->draftUid) != del.end() && !it->queued) {
+      if (it->acct == cur && std::find(del.begin(), del.end(), it->draftUid) != del.end() && !it->queued) {
         gone.push_back(*it);
         it = sendables.erase(it);
       } else {
@@ -1085,7 +1233,8 @@ static void tidyJob(const Job& j) {
                 std::to_string(removed) + ",\"kept\":" + std::to_string(kept) + ",\"note\":\"" +
                 mime::jsonEscape(note) + "\"}");
   if (j.seq > 0)
-    relay::notify("k" + std::to_string(j.seq), note.empty() ? "Drafts tidied" : "Drafts not tidied",
+    relay::notify("k" + std::to_string(j.seq) + (cur > 0 ? "-" + std::to_string(cur + 1) : ""),
+                  std::string(note.empty() ? "Drafts tidied" : "Drafts not tidied") + (multi ? " (" + myAddr + ")" : ""),
                   {note.empty() ? "Removed " + std::to_string(removed) + " duplicate draft(s); kept " +
                                       std::to_string(kept) + " (the newest per conversation)."
                                 : note},
@@ -1126,12 +1275,14 @@ static void skipJob(const Job& j) {
 // a draft you edited in Gmail has a new UID and is never removed).
 static void expireDrafts() {
   crash::doing("removing expired drafts");
-  lastExpiryCheck = millis();
+  lastExpiryCheck[cur] = millis();
   long long now = (long long)time(nullptr);
   std::vector<Sendable> old;
   {
     std::lock_guard<std::mutex> l(jobMu);
-    old = takeSendablesLocked(drafts::expired(entriesLocked(), now, DRAFT_EXPIRE_S));
+    std::vector<drafts::Entry> es;
+    std::vector<size_t> at = mineLocked(es);
+    old = takeSendablesLocked(placesOf(at, drafts::expired(es, now, DRAFT_EXPIRE_S)));
     if (!old.empty()) saveSendablesLocked();
   }
   if (old.empty()) return;
@@ -1157,9 +1308,10 @@ static bool runJobs(uint32_t inboxValidity) {
     Job j;
     {
       std::lock_guard<std::mutex> l(jobMu);
-      if (jobs.empty()) return true;
-      j = jobs.front();
-      jobs.pop_front();
+      auto it = std::find_if(jobs.begin(), jobs.end(), [](const Job& x) { return x.acct == cur; });
+      if (it == jobs.end()) return true;
+      j = *it;
+      jobs.erase(it);
     }
     if (j.send) {
       if (!sendJob(j, inboxValidity)) return false;
@@ -1175,15 +1327,16 @@ static bool runJobs(uint32_t inboxValidity) {
       if (broken) return false;
       continue;
     }
+    uint32_t imapUid = accounts::uidOf(j.uid);
     std::vector<Pending> found;
-    if (!fetchMeta(std::to_string(j.uid), found)) {
+    if (!fetchMeta(std::to_string(imapUid), found)) {
       if (j.seq > 0) relay::notify("k" + std::to_string(j.seq), "No draft saved",
                                    {"The connection to Gmail dropped. Press the button again in a minute."});
       return false;
     }
     const Pending* m = nullptr;
     for (const auto& p : found)
-      if (p.uid == j.uid) m = &p;
+      if (p.uid == imapUid) m = &p;
     if (!m) {
       console::emit("{\"evt\":\"draft\",\"uid\":" + std::to_string(j.uid) +
                     ",\"ok\":false,\"auto\":false,\"note\":\"no email with that number in the inbox\"}");
@@ -1202,7 +1355,8 @@ static bool runJobs(uint32_t inboxValidity) {
 // ---- sorting -----------------------------------------------------------------
 
 static void handleOne(const Pending& m, bool inPromoTab) {
-  crash::doing("sorting email #" + std::to_string(m.uid));
+  const uint32_t id = accounts::ref(cur, m.uid);  // what Discord and the PC know it by
+  crash::doing("sorting email #" + std::to_string(id));
   sorter::Email e;
   readHeaders(m, e);
 
@@ -1244,14 +1398,14 @@ static void handleOne(const Pending& m, bool inPromoTab) {
     writer::Original o = original(m, e);
     std::string to;
     if (writer::replyAddress(o, to) && !writer::looksNoReply(to) && lower(to) != lower(myAddr))
-      drafted = makeDraft(m.uid, o, "", 0, true);
+      drafted = makeDraft(id, o, "", 0, true);
   }
   if (vip) {
     r.category = "urgent";
     r.by = r.by == "haiku" ? "vip+haiku" : "vip";
   }
-  report(m.uid, e, r, drafted);
-  relay::noteEmail(m.uid, e.fromName, e.fromAddr, e.subject, r.category, r.summary, vip, drafted);
+  report(id, e, r, drafted);
+  relay::noteEmail(id, e.fromName, e.fromAddr, e.subject, r.category, r.summary, vip, drafted, multi ? myAddr : "");
   if (!muted && r.category == "urgent") {  // read out on the Echo when you're home (echo.h)
     std::string who = e.fromName.empty() ? e.fromAddr.substr(0, e.fromAddr.find('@')) : e.fromName;
     echo::say("urgent email", echo::emailParts(who, r.summary.empty() ? e.subject : r.summary));
@@ -1276,9 +1430,10 @@ static void skipOne(const Pending& m) {
   readHeaders(m, e);
   sorter::Result r;
   r.note = "skipped: the board restarted twice while handling it";
-  report(m.uid, e, r, false);
-  relay::noteEmail(m.uid, e.fromName, e.fromAddr, e.subject, "unsorted", "", false, false);
-  std::string u = std::to_string(m.uid);
+  const uint32_t id = accounts::ref(cur, m.uid);
+  report(id, e, r, false);
+  relay::noteEmail(id, e.fromName, e.fromAddr, e.subject, "unsorted", "", false, false, multi ? myAddr : "");
+  std::string u = std::to_string(id);
   std::vector<relayproto::Button> buttons;
   if (!e.fromAddr.empty()) {
     buttons.push_back({"draft:" + u, "Draft reply", "primary"});
@@ -1287,7 +1442,7 @@ static void skipOne(const Pending& m) {
   relay::notify("x" + u, "Email skipped",
                 {"The board restarted twice while handling this email, so it left it alone.",
                  "Press Draft reply if it needs an answer."},
-                buttons, {e.fromName, e.fromAddr, "orange", {{"Subject", e.subject.empty() ? "(none)" : e.subject}}});
+                buttons, {e.fromName, e.fromAddr, "orange", withAccount({{"Subject", e.subject.empty() ? "(none)" : e.subject}})});
 }
 
 // Fetch every message with UID > lastUidSeen, then sort and report them in order.
@@ -1308,15 +1463,12 @@ static bool fetchNew(uint32_t uidValidity) {
     if (!searchTabs(found.front().uid, found.back().uid, tabs)) return false;
     for (const auto& m : found) {
       // Crash-loop guard: if the board died twice while on this email, leave it alone.
-      if (store::beginAttempt(m.uid) > 2) skipOne(m);
+      if (store::beginAttempt(accounts::ref(cur, m.uid)) > 2) skipOne(m);
       else handleOne(m, std::find(tabs.begin(), tabs.end(), m.uid) != tabs.end());
       store::endAttempt();
-      lastUidSeen = m.uid;
-      if (broken) {  // a mailbox switch failed mid-way: save the place, then reconnect
-        store::savePosition(uidValidity, lastUidSeen);
-        return false;
-      }
-      store::savePosition(uidValidity, lastUidSeen);
+      lastUidSeen = acct[cur].lastUid = m.uid;
+      store::savePosition(cur, uidValidity, lastUidSeen);
+      if (broken) return false;  // a mailbox switch failed mid-way: the place is saved, reconnect
       if (console::reconnectRequested) return false;
     }
   }
@@ -1340,7 +1492,7 @@ static bool idleOnce(bool& newMail) {
   state = State::Idle;
   crash::doing("waiting for new mail");
   uint32_t start = millis();
-  while (!newMail && !jobsWaiting() && millis() - start < IDLE_RENEW_MS) {
+  while (!newMail && !jobsWaiting() && dueExtra() < 0 && millis() - start < IDLE_RENEW_MS) {
     ReadResult r = readLine(line, 1000);
     if (r == READ_TIMEOUT) continue;
     if (r != READ_OK) return false;
@@ -1355,7 +1507,33 @@ static bool idleOnce(bool& newMail) {
   return ok;
 }
 
-void runSession(const std::string& user, const std::string& pass) {
+// Gmail refused an extra account's app password: say so on Discord once, and answer its buttons.
+static void loginRefused(int a, const std::string& user, const std::string& why) {
+  acct[a].rejected = true;
+  acct[a].nextAt = millis() + REJECTED_POLL_MS;
+  std::string n = std::to_string(a + 1);
+  dropJobs(a, "Gmail refused the login for " + user + ", so it couldn't be done.");
+  if (acct[a].told) return;
+  acct[a].told = true;
+  relay::notify("g" + n, "Gmail login refused",
+                {"Gmail refused the app password for " + user + " (" + mime::truncateUtf8(why, 120) + ").",
+                 "Make a new app password for that account at myaccount.google.com/apppasswords, put it in .env as "
+                 "GMAIL_APP_PASSWORD_" + n + ", then run: python manage.py esp provision",
+                 "The board tries again every 30 minutes."},
+                {}, {"", "", "orange", {}});
+}
+
+void runSession(int account) {
+  if (account < 0 || account >= accounts::MAX) return;
+  cur = account;
+  handover = false;
+  readAccounts();
+  const bool poll = account > 0;  // an extra account: check, then hand the connection back
+  const std::string user = store::getSetting(accounts::userKey(account));
+  const std::string pass = store::getSetting(accounts::passKey(account));
+  if (poll) acct[account].nextAt = millis() + POLL_MS;  // the next check, however this one goes
+  bool checked = false;  // an extra account's check went all the way through
+  sessionErr.clear();
   loginRejected = false;
   myAddr = user;
   myPass = pass;
@@ -1365,34 +1543,38 @@ void runSession(const std::string& user, const std::string& pass) {
   rx.clear();
   state = State::Connecting;
   tls.stop();
+  if (user.empty() || pass.empty()) {
+    state = State::Off;
+    return;
+  }
   tls.setCACert(TRUSTED_ROOTS);
   tls.setHandshakeTimeout(30);
   if (!tls.connect(HOST, PORT)) {
     char err[120] = {0};
     tls.lastError(err, sizeof(err));
-    console::error("imap", std::string("TLS connection to Gmail failed: ") + err);
-    state = State::Off;
-    return;
+    sessionError("imap", std::string("TLS connection to Gmail failed: ") + err);
+    goto done;
   }
 
-  std::string line;
-  bool ok = false;
-  auto ignore = [](const std::string&) {};
-  if (readLine(line, CMD_TIMEOUT_MS) != READ_OK || line.compare(0, 4, "* OK") != 0) {
-    sessionError("imap", "no greeting from Gmail");
-    goto done;
+  {
+    std::string line;
+    if (readLine(line, CMD_TIMEOUT_MS) != READ_OK || line.compare(0, 4, "* OK") != 0) {
+      sessionError("imap", "no greeting from Gmail");
+      goto done;
+    }
   }
 
   {
     state = State::LoggingIn;
     crash::doing("logging in to Gmail");
+    bool ok = false;
     std::string qu = imap::quote(user), qp = imap::quote(pass);
     if (qu.empty() || qp.empty()) {
-      console::error("imap", "the Gmail address or app password contains a line break");
+      sessionError("imap", "the Gmail address or app password contains a line break");
       goto done;
     }
     std::string tag = send("LOGIN " + qu + " " + qp);  // never logged
-    if (tag.empty() || !waitTagged(tag, ignore, ok)) {
+    if (tag.empty() || !waitTagged(tag, [](const std::string&) {}, ok)) {
       sessionError("imap", "connection lost during login");
       goto done;
     }
@@ -1402,16 +1584,20 @@ void runSession(const std::string& user, const std::string& pass) {
       if (why.find("simultaneous") != std::string::npos || why.find("UNAVAILABLE") != std::string::npos ||
           why.find("Too many") != std::string::npos) {
         // Not the password: connections left open by restarts; Gmail drops them within ~30 min.
-        console::error("login", "Gmail refused for now (" + why + "); retrying");
+        sessionError("login", "Gmail refused for now (" + why + "); retrying");
       } else {
-        loginRejected = true;
-        console::error("login", "Gmail rejected the login (" + why + ") - check the address and app password");
+        sessionError("login", "Gmail rejected the login for " + mime::maskEmail(user) + " (" + why +
+                                  ") - check the address and app password");
+        if (poll) loginRefused(account, user, why);
+        else loginRejected = true;
       }
       goto done;
     }
+    acct[account].rejected = acct[account].told = false;
   }
 
   {
+    bool ok = false;
     uint32_t uidValidity = 0, uidNext = 0;
     std::string tag = send("EXAMINE INBOX");  // read-only: nothing in the mailbox can change
     if (tag.empty() ||
@@ -1426,15 +1612,16 @@ void runSession(const std::string& user, const std::string& pass) {
 
     state = State::CatchingUp;
     uint32_t savedValidity, savedLast;
-    store::loadPosition(savedValidity, savedLast);
+    store::loadPosition(account, savedValidity, savedLast);
     uint32_t newest = uidNext > 0 ? uidNext - 1 : 0;
     if (savedValidity != uidValidity || savedLast == 0 || savedLast > newest) {
       // First run, or Gmail renumbered the mailbox: start from now, don't replay old mail.
-      lastUidSeen = newest;
-      store::savePosition(uidValidity, lastUidSeen);
-      console::emit("{\"evt\":\"position\",\"reset\":true,\"last_uid\":" + std::to_string(lastUidSeen) + "}");
+      lastUidSeen = acct[account].lastUid = newest;
+      store::savePosition(account, uidValidity, lastUidSeen);
+      console::emit("{\"evt\":\"position\",\"reset\":true,\"last_uid\":" + std::to_string(lastUidSeen) +
+                    ",\"acct\":" + std::to_string(account + 1) + "}");
     } else {
-      lastUidSeen = savedLast;
+      lastUidSeen = acct[account].lastUid = savedLast;
       if (newest - lastUidSeen > MAX_CATCH_UP) {
         console::log("missed " + std::to_string(newest - lastUidSeen - MAX_CATCH_UP) +
                      " older emails while offline; reporting the newest " + std::to_string(MAX_CATCH_UP));
@@ -1443,16 +1630,33 @@ void runSession(const std::string& user, const std::string& pass) {
       if (newest > lastUidSeen && !fetchNew(uidValidity)) goto done;
     }
 
-    console::emit("{\"evt\":\"imap\",\"state\":\"idle\",\"user\":\"" + mime::jsonEscape(mime::maskEmail(user)) + "\"}");
     findDrafts();
+    if (poll) {
+      // An extra account: the buttons waiting on it, old drafts, then the connection goes back.
+      if (!runJobs(uidValidity)) goto done;
+      if (millis() - lastExpiryCheck[account] > 3600UL * 1000 || lastExpiryCheck[account] == 0) {
+        expireDrafts();
+        if (broken) goto done;
+      }
+      checked = true;
+      console::emit("{\"evt\":\"imap\",\"state\":\"checked\",\"acct\":" + std::to_string(account + 1) +
+                    ",\"user\":\"" + mime::jsonEscape(mime::maskEmail(user)) + "\"}");
+      goto done;
+    }
+
+    console::emit("{\"evt\":\"imap\",\"state\":\"idle\",\"user\":\"" + mime::jsonEscape(mime::maskEmail(user)) + "\"}");
     for (;;) {
       bool newMail = false;
       if (!idleOnce(newMail)) break;
       if (newMail && !fetchNew(uidValidity)) break;
       if (jobsWaiting() && (!runJobs(uidValidity) || !fetchNew(uidValidity))) break;
-      if (millis() - lastExpiryCheck > 3600UL * 1000 || lastExpiryCheck == 0) {
+      if (millis() - lastExpiryCheck[0] > 3600UL * 1000 || lastExpiryCheck[0] == 0) {
         expireDrafts();
         if (broken) break;
+      }
+      if (dueExtra() > 0) {  // another account's turn: log out cleanly, back right after
+        handover = true;
+        break;
       }
     }
   }
@@ -1461,6 +1665,18 @@ done:
   if (!console::reconnectRequested && tls.connected()) writeRaw("z LOGOUT\r\n");
   tls.stop();
   state = State::Off;
+  if (poll) {
+    Account& x = acct[account];
+    if (checked) {
+      x.error.clear();
+      x.holdUntil = 0;
+      time_t now = time(nullptr);
+      x.checkedAt = now > 1700000000 ? (long long)now : 0;
+    } else {
+      x.error = sessionErr.empty() ? "the connection to Gmail dropped" : sessionErr;
+      x.holdUntil = millis() + FAILED_HOLD_MS;  // waiting buttons don't force a retry right away
+    }
+  }
 }
 
 }  // namespace mail

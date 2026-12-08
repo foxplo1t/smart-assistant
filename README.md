@@ -11,12 +11,13 @@ The PC is optional. When it is on, a second component phones the user when a Cla
 | Relay | PHP 8.3 on shared hosting, behind a Cloudflare Tunnel |
 | PC tools | Python 3 (FastAPI, Telnyx / Twilio, faster-whisper) |
 | AI | Claude Haiku 5.5 for classification, Claude Sonnet 5.5 for writing and extraction |
-| Tests | 772 host-side firmware checks, plus simulated end-to-end suites for the relay, the USB link and telephony |
+| Tests | 794 host-side firmware checks, plus simulated end-to-end suites for the relay, the USB link and telephony |
 
 ## What it does
 
 **Email triage**
 - Receives mail by IMAP IDLE push, with no polling and no cost while the inbox is quiet.
+- Handles up to three Gmail accounts: the main one by push, the others checked every five minutes over the same single connection, with sorting, alerts, drafts and Send working the same in each.
 - Filters newsletters, bulk mail and promotions in code, and classifies the rest with Haiku as urgent, needs reply, FYI or noise.
 - Writes reply drafts with Sonnet in the sender's language (Greek or English), using the conversation history and the owner's writing style, and saves them to Gmail Drafts.
 - Sends a draft only after two presses on Discord, and only if the draft in Gmail is unchanged.

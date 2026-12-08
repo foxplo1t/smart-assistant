@@ -42,6 +42,16 @@ Each entry records the problem, the decision, the reasoning, and the alternative
 
 **Trade-off accepted.** An app password grants full mailbox access. This is mitigated by encrypting it at rest (D11), by the board never following links or forwarding mail, and by limiting sending to the exact draft the user approved.
 
+### D3a. More Gmail accounts share the one IMAP connection
+
+**Decision.** The main account keeps its IDLE connection. Up to two more accounts are checked every five minutes: the main session logs out, the due account gets a short session (fetch new mail, run the drafts, sends and removals waiting on it, expire its old drafts), and the main session reconnects and catches up from its saved position. A press on Discord for another account's email starts its check at once. Each account has its own position in flash, its own back-off, and its own login-refused notice on Discord, so one bad app password never holds up the others.
+
+**Why.** IMAP IDLE watches one mailbox per connection, and each TLS connection costs about 40 KB of RAM on a chip that already restarts to recover from heap fragmentation (D13a). Three always-open connections, plus the relay and a model call, would not fit reliably. Taking turns keeps the memory profile of the single-account design; the cost is up to five minutes of delay on the extra accounts and a few extra logins an hour.
+
+**Also considered.** Gmail forwarding into the main account needs no firmware, but replies would then come from the wrong address and Gmail's tabs and conversation history for the other account would be lost. The Gmail API with push notifications needs a Cloud project and a public endpoint per account.
+
+**Detail.** An email is known everywhere by a single 32-bit ref: its UID in the main account, `account × 10⁹ + UID` in the others. Discord buttons, the draft list and the PC commands carry no separate account field, and the main account's refs equal its UIDs, so buttons posted before this change keep working. Gmail UIDs above 10⁹ would be refused for the extra accounts; they do not occur in practice.
+
 ### D4. Two models with distinct jobs: Haiku sorts, Sonnet writes
 
 **Decision.** Claude Haiku 5.5 classifies every email that survives the code prefilter. Claude Sonnet 5.5 is used only where writing quality matters: reply drafts, the twice-daily digest, the morning briefing and calendar-change extraction.

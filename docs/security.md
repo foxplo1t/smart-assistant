@@ -6,7 +6,7 @@ The system holds credentials for a personal mailbox, a calendar and a paid API, 
 
 | Asset | Held by | Protection |
 |---|---|---|
-| Gmail app password | Board only | Sealed in flash with an eFuse-derived key; revocable from the Google account |
+| Gmail app passwords (one per account) | Board only | Sealed in flash with an eFuse-derived key; each revocable from its own Google account |
 | iCloud app-specific password | Board; PC timetable tool | Sealed on the board; revocable from the Apple account |
 | Anthropic API key (board) | Board only | Sealed; separate workspace with a monthly limit; daily cap in firmware |
 | Relay shared secret | Board and relay | Sealed on the board; relay config lives outside the web root |

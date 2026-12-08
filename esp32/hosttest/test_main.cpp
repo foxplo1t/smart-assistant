@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "../src/accounts.h"
 #include "../src/body.h"
 #include "../src/cal.h"
 #include "../src/drafts.h"
@@ -1865,7 +1866,48 @@ static void testEcho() {
   CHECK(all.find("Ντίσκορντ") != std::string::npos);
 }
 
+// More than one Gmail account: the numbers emails are known by, and which account to check.
+static void testAccounts() {
+  // The main account's numbers stay plain UIDs, so buttons already on Discord keep working.
+  CHECK(accounts::ref(0, 4521) == 4521u);
+  CHECK(accounts::of(4521) == 0 && accounts::uidOf(4521) == 4521u);
+  CHECK(accounts::ref(1, 77) == 1000000077u);
+  CHECK(accounts::of(1000000077u) == 1 && accounts::uidOf(1000000077u) == 77u);
+  CHECK(accounts::ref(2, 999999999u) == 2999999999u);
+  CHECK(accounts::of(2999999999u) == 2 && accounts::uidOf(2999999999u) == 999999999u);
+  CHECK(accounts::ref(1, 1000000000u) == 0u);   // too large to tell apart
+  CHECK(accounts::ref(3, 5) == 0u && accounts::ref(-1, 5) == 0u && accounts::ref(1, 0) == 0u);
+  CHECK(accounts::of(0) == -1 && accounts::of(3000000001u) == -1);
+  CHECK_EQ(std::string(accounts::userKey(0)), "imap_user");
+  CHECK_EQ(std::string(accounts::passKey(2)), "imap_pass3");
+  CHECK_EQ(std::string(accounts::userKey(3)), "");
+
+  std::vector<accounts::Slot> s(3);
+  CHECK(accounts::nextDue(s, 1000) == -1);                // none set up
+  s[0].configured = true;                                 // the main account is never "due"
+  CHECK(accounts::nextDue(s, 1000) == -1);
+  s[1].configured = s[2].configured = true;
+  s[1].nextAt = 5000;
+  s[2].nextAt = 8000;
+  CHECK(accounts::nextDue(s, 4000) == -1);                // neither due yet
+  CHECK(accounts::nextDue(s, 6000) == 1);
+  CHECK(accounts::nextDue(s, 9000) == 1);                 // both due: the most overdue first
+  s[2].nextAt = 2000;
+  CHECK(accounts::nextDue(s, 9000) == 2);
+  s[1].jobs = true;                                       // a button waiting goes first
+  CHECK(accounts::nextDue(s, 1000) == 1);
+  s[1].configured = false;                                // ...unless the account was removed
+  CHECK(accounts::nextDue(s, 1000) == -1);
+  s[1].configured = true;
+  s[1].jobs = false;
+  s[1].nextAt = 0xFFFFF000u;                              // millis() about to wrap
+  s[2].nextAt = 0xFFFFFF00u;
+  CHECK(accounts::nextDue(s, 0xFFFFF800u) == 1);
+  CHECK(accounts::nextDue(s, 0x00000100u) == 1);          // after the wrap, still the most overdue
+}
+
 int main() {
+  testAccounts();
   testEcho();
   testNews();
   testSchool();

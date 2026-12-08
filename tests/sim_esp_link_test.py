@@ -36,6 +36,8 @@ class FakeBoard:
         self.rx = b""
         self.pending = []
         self.saved = {}
+        self.connected = False
+        self.accounts = []  # the "accounts" STATUS field (more Gmail accounts)
         self.reject_login = reject_login
         self.muted = []
         self.profile, self.upload, self.expected, self.lines = b"", b"", 0, []
@@ -58,7 +60,8 @@ class FakeBoard:
             key, _, b64 = rest.partition(" ")
             self.saved[key] = base64.b64decode(b64).decode()
             self._emit({"evt": "ok", "cmd": "set", "key": key})
-            if len(self.saved) == 4:
+            if len(self.saved) == 4 and not self.connected:
+                self.connected = True
                 self._emit({"evt": "wifi", "state": "connected", "ip": "192.168.1.50"})
                 if self.reject_login:
                     self._emit({"evt": "error", "where": "login", "msg": "Gmail rejected the login"})
@@ -115,7 +118,7 @@ class FakeBoard:
                         "last_uid": 501, "missing": "", "heap": 180000, "ai": "on", "sorted": 3,
                         "tok_in": 1000, "tok_out": 100, "relay": "ok", "outbox": 2, "paused": True,
                         "muted": 1, "ai_today_usd": "0.031", "ai_cap_usd": "0.500",
-                        "profile_bytes": len(self.profile)})
+                        "profile_bytes": len(self.profile), "accounts": self.accounts})
 
     def read(self, n=1):
         if not self.pending:
@@ -150,7 +153,9 @@ def test_provision_sends_all_settings_and_hides_secrets():
                           "style": SECRETS["DRAFT_STYLE"], "ai_cap": "0.50", "discord_pk": "ab" * 32,
                           "discord_app": "123456789012", "owner_id": "987654321098",
                           "cal_user": "me@icloud.test", "cal_pass": "aaaa-bbbb-cccc-dddd", "brief": "08:00,60,06:30",
-                          "wx": "37.98,23.73", "phone_mac": "0a:11:22:33:44:55", "echo": "10:00-22:10"}
+                          "wx": "37.98,23.73", "phone_mac": "0a:11:22:33:44:55", "echo": "10:00-22:10",
+                          # no extra Gmail accounts in .env: taken off the board
+                          "imap_user2": "", "imap_pass2": "", "imap_user3": "", "imap_pass3": ""}
     assert "(2 entries)" in printed and "(36 characters)" in printed and "$0.50" in printed
     for secret in ("wifi-Secret-123", "abcd efgh ijkl mnop", "abcdefghijklmnop", "someone@gmail.com",
                    SECRETS["ESP_ANTHROPIC_API_KEY"], "mom@gmail.com", SECRETS["RELAY_BOARD_SECRET"], "aaaa-bbbb-cccc-dddd"):
@@ -176,6 +181,52 @@ def test_provision_refuses_when_env_incomplete():
         os.environ["CALLME_OVERRIDE_GMAIL_APP_PASSWORD"] = SECRETS["GMAIL_APP_PASSWORD"]
         if saved is not None:
             os.environ["GMAIL_APP_PASSWORD"] = saved
+
+
+def test_provision_extra_gmail_accounts():
+    extra = {"GMAIL_ADDRESS_2": "second.one@gmail.com", "GMAIL_APP_PASSWORD_2": "qrst uvwx yzab cdef",
+             "GMAIL_ADDRESS_3": "third@gmail.com", "GMAIL_APP_PASSWORD_3": "ghijklmnopqrstuv"}
+    for k, v in extra.items():
+        os.environ["CALLME_OVERRIDE_" + k] = v
+    try:
+        fake = FakeBoard()
+        ok, printed = run(esp_link.cmd_provision, esp_link.Board(ser=fake), 2)
+        assert ok, printed
+        assert fake.saved["imap_user2"] == "second.one@gmail.com" and fake.saved["imap_pass2"] == "qrstuvwxyzabcdef"
+        assert fake.saved["imap_user3"] == "third@gmail.com" and fake.saved["imap_pass3"] == "ghijklmnopqrstuv"
+        assert "s***@gmail.com" in printed and "t***@gmail.com" in printed
+        for secret in ("qrst uvwx yzab cdef", "qrstuvwxyzabcdef", "ghijklmnopqrstuv", "second.one@gmail.com",
+                       "third@gmail.com"):
+            assert secret not in printed, f"secret printed: {secret}"
+        # Half an account, a normal password, or the main address again: refused before anything is sent.
+        for k, v, why in (("GMAIL_APP_PASSWORD_3", "", "GMAIL_APP_PASSWORD_3"),
+                          ("GMAIL_APP_PASSWORD_3", "MyGooglePassword1", "app password"),
+                          ("GMAIL_ADDRESS_3", "Someone@gmail.com", "same address")):
+            os.environ["CALLME_OVERRIDE_" + k] = v
+            fake = FakeBoard()
+            try:
+                run(esp_link.cmd_provision, esp_link.Board(ser=fake), 1)
+                raise AssertionError("should have exited")
+            except SystemExit as e:
+                assert why in str(e), str(e)
+            assert fake.saved == {}
+            os.environ["CALLME_OVERRIDE_" + k] = extra[k]
+    finally:
+        for k in extra:
+            os.environ.pop("CALLME_OVERRIDE_" + k, None)
+
+
+def test_status_extra_accounts():
+    fake = FakeBoard()
+    fake.accounts = [{"n": 2, "user": "s***@gmail.com", "state": "ok", "last_uid": 88, "checked_s": 130, "next_s": 170},
+                     {"n": 3, "user": "t***@gmail.com", "state": "rejected", "last_uid": 0, "next_s": 1500,
+                      "err": "Gmail rejected the login"}]
+    _, printed = run(esp_link.cmd_status, esp_link.Board(ser=fake))
+    assert "Gmail 2   checked, 2 min ago   s***@gmail.com   next check in 2 min" in printed, printed
+    assert "Gmail 3   Gmail REFUSED the app password" in printed and "next check in 25 min" in printed
+    text = esp_link.describe({"evt": "mail", "uid": 1000000088, "acct": 2, "addr": "a@b.gr", "subject": "Hi"})
+    assert "#1000000088 (Gmail 2)" in text
+    assert esp_link.describe({"evt": "imap", "state": "checked", "acct": 3, "user": "t***@gmail.com"}) ==         "checked Gmail 3 (t***@gmail.com)"
 
 
 def test_status():

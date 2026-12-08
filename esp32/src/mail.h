@@ -1,4 +1,5 @@
-// Gmail over IMAP: connect, wait with IDLE, sort and report each new email.
+// Gmail over IMAP: connect, wait with IDLE, sort and report each new email. Up to three accounts
+// (accounts.h): the main one with IDLE, the others checked every few minutes, one at a time.
 #pragma once
 #include <stdint.h>
 
@@ -6,9 +7,17 @@
 
 namespace mail {
 
-// Runs one Gmail session. Returns when the connection drops, fails, or a
-// reconnect is requested; while healthy it keeps running (servicing USB too).
-void runSession(const std::string& user, const std::string& pass);
+// Runs one Gmail session for `account` (0 = the main one). The main session keeps running while
+// healthy (servicing USB too) and returns when the connection drops, a reconnect is requested, or
+// another account is due for a check (handedOver()). Another account's session checks for new mail,
+// does the jobs waiting on it, and returns.
+void runSession(int account);
+// The last main session ended on purpose, so another account could be checked: no back-off.
+bool handedOver();
+// The extra account to check now (1..), or -1 if none is due.
+int dueAccount();
+// The settings changed (esp provision): read which accounts are set up and check them all soon.
+void settingsChanged();
 
 // Load what must survive a restart (the drafts Send can still send). Call once from setup().
 void begin();
@@ -16,13 +25,15 @@ void begin();
 const char* stateName();
 // Nothing in hand that a restart would lose: not fetching, drafting or sending, and no queued jobs.
 bool quiet();
-uint32_t lastUid();
-bool lastLoginRejected();  // Gmail said the password was wrong: back off longer
+uint32_t lastUid();         // of the main account
+bool lastLoginRejected();  // Gmail said the main account's password was wrong: back off longer
+// Extra STATUS fields about the other accounts: ,"accounts":[{"n":2,"user":"a***@gmail.com",...}]
+std::string accountsStatus();
 
 // Extra STATUS fields about sorting: ,"ai":"on|no_key|key_rejected","sorted":N,...
 std::string aiStatusFields();
 
-// Ask for a reply draft of the inbox email `uid`. notes: what to say (may be
+// Ask for a reply draft of the inbox email `uid` (its ref, accounts.h). notes: what to say (may be
 // empty). seq: the relay event to answer on Discord, 0 if asked over USB.
 // Safe from any task; the mail loop does the work between IDLEs. False if too
 // many are waiting.
@@ -44,7 +55,7 @@ SendAsk requestSend(const std::string& token, long seq, std::string& askId);
 // Returns the open question's relay id ("" if none).
 std::string cancelSend(const std::string& token);
 
-// Remove duplicate board drafts from Gmail Drafts (the newest per conversation
+// Remove duplicate board drafts from Gmail Drafts, in every account (the newest per conversation
 // stays; your own drafts are never touched). seq: relay event to answer.
 bool requestTidy(long seq);
 

@@ -40,7 +40,8 @@ extern "C" bool verifyRollbackLater() { return true; }
 SET_LOOP_TASK_STACK_SIZE(20 * 1024);
 
 static const char* GREECE_TZ = "EET-2EEST,M3.5.0/3,M10.5.0/4";
-static uint32_t nextAttemptMs = 0;
+static uint32_t nextAttemptMs = 0;  // the main Gmail account's next connection
+static uint32_t netRetryMs = 0;     // Wi-Fi or the clock failed: nothing before this
 static uint32_t backoffMs = 0;
 static uint32_t lastSetupNagMs = 0;
 static bool wifiStarted = false;
@@ -82,6 +83,7 @@ static std::string statusJson() {
   std::string user = store::getSetting("imap_user");
   if (!user.empty()) s += ",\"user\":\"" + mime::jsonEscape(mime::maskEmail(user)) + "\"";
   s += ",\"last_uid\":" + std::to_string(mail::lastUid());
+  s += mail::accountsStatus();
   s += ",\"missing\":\"" + store::missingSettings() + "\"";
   s += mail::aiStatusFields();
   s += budget::statusFields();
@@ -189,7 +191,8 @@ void loop() {
     WiFi.disconnect(true);
     wifiStarted = false;
     backoffMs = 0;
-    nextAttemptMs = 0;
+    nextAttemptMs = netRetryMs = 0;
+    mail::settingsChanged();  // an account may have been added or removed
   }
 
   std::string missing = store::missingSettings();
@@ -202,7 +205,11 @@ void loop() {
     return;
   }
 
-  if ((int32_t)(millis() - nextAttemptMs) < 0) {
+  // The main account waits out its own back-off; the other accounts have their own schedule
+  // (mail.cpp), so a problem with one never holds up the others.
+  int extra = mail::dueAccount();
+  bool mainDue = (int32_t)(millis() - nextAttemptMs) >= 0;
+  if ((int32_t)(millis() - netRetryMs) < 0 || (extra < 0 && !mainDue)) {
     delay(20);
     return;
   }
@@ -211,16 +218,27 @@ void loop() {
     if (console::reconnectRequested) return;  // interrupted on purpose (new settings): not a failure
     console::error("wifi", "could not join the Wi-Fi network");
     scheduleRetry(false);
+    netRetryMs = nextAttemptMs;
     return;
   }
   if (!ensureTime()) {
     scheduleRetry(false);
+    netRetryMs = nextAttemptMs;
+    return;
+  }
+
+  if (extra > 0) {
+    mail::runSession(extra);  // a short check; the main account comes back right after
     return;
   }
 
   uint32_t started = millis();
-  mail::runSession(store::getSetting("imap_user"), store::getSetting("imap_pass"));
+  mail::runSession(0);
   if (console::reconnectRequested) return;  // handled at the top of the next loop
+  if (mail::handedOver()) {  // it was working and stepped aside for another account's check
+    backoffMs = 0;
+    return;
+  }
   if (millis() - started > 2UL * 60 * 1000) backoffMs = 0;  // it ran fine for a while
   scheduleRetry(mail::lastLoginRejected());
 }

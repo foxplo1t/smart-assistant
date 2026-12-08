@@ -60,7 +60,7 @@ Key properties:
 
 ## 2. Firmware structure
 
-The firmware is split into small modules. Every module whose logic can run without hardware (parsing, decisions, request building) is plain C++ and is compiled and tested on the PC (`esp32/hosttest/`, 772 checks).
+The firmware is split into small modules. Every module whose logic can run without hardware (parsing, decisions, request building) is plain C++ and is compiled and tested on the PC (`esp32/hosttest/`, 794 checks).
 
 ```mermaid
 flowchart TB
@@ -76,6 +76,7 @@ flowchart TB
         Writer["writer: Sonnet drafts, digest, briefing"]
         SMTP["smtp: send after two presses"]
         Drafts["drafts: replace / expire / tidy rules"]
+        Accounts["accounts: email refs, which inbox is due"]
     end
 
     subgraph Assist["Assistant features"]
@@ -136,6 +137,7 @@ flowchart TD
 Design points:
 
 - **Push, not polling.** No new mail means no network traffic beyond the IDLE keep-alive and no AI cost.
+- **More than one account, one connection.** Up to two more Gmail accounts are checked every five minutes. The main session leaves IDLE and logs out, the due account gets a short session (new mail, then the Discord presses waiting on it), and the main session logs back in and catches up from its saved UID. Only one IMAP connection is ever open, so RAM use is the same as with one account (D3a). Each email is known by one number, its ref: the UID for the main account and `account × 10⁹ + UID` for the others, so Discord buttons, drafts and the PC commands need no account field, and every button posted before this feature still works.
 - **Catch-up after outages.** The last handled UID is kept in flash. After a reboot or Wi-Fi drop the board fetches only newer mail; a UIDVALIDITY change is detected and handled.
 - **Drafts are never sent automatically.** Sending requires two presses on Discord, only sends a draft the board wrote, only to the address it answers, and only if the draft in Gmail is byte-for-byte the one it saved.
 - **Placeholders block sending.** When Sonnet lacks a fact it writes a placeholder such as `[day and time]`; a draft with placeholders gets no Send button.

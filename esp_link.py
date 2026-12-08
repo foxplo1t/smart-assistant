@@ -54,7 +54,9 @@
 
 Settings read from .env by `provision` (values are never printed):
   ESP_WIFI_SSID, ESP_WIFI_PASSWORD, GMAIL_ADDRESS, GMAIL_APP_PASSWORD
-  optional: ESP_ANTHROPIC_API_KEY (sorting with Haiku), ESP_VIP_LIST (always urgent:
+  optional: GMAIL_ADDRESS_2 + GMAIL_APP_PASSWORD_2, GMAIL_ADDRESS_3 + GMAIL_APP_PASSWORD_3 (more Gmail
+              accounts: sorted, alerted and drafted like the main one, checked every 5 minutes),
+            ESP_ANTHROPIC_API_KEY (sorting with Haiku), ESP_VIP_LIST (always urgent:
             "mom@gmail.com, @uni.gr, Nikos" = an address, a whole domain, a name),
             RELAY_BOARD_SECRET (Discord alerts; made by `manage.py relay config`),
             RELAY_URL (only if the relay isn't at the default address),
@@ -87,7 +89,11 @@ USB_IDS = {0x303A: "Espressif USB", 0x10C4: "CP210x USB-UART", 0x1A86: "CH34x US
 # board setting -> .env name
 SETTINGS = [("wifi_ssid", "ESP_WIFI_SSID"), ("wifi_pass", "ESP_WIFI_PASSWORD"),
             ("imap_user", "GMAIL_ADDRESS"), ("imap_pass", "GMAIL_APP_PASSWORD")]
-OPTIONAL = [("api_key", "ESP_ANTHROPIC_API_KEY"), ("vip", "ESP_VIP_LIST"),
+# More Gmail accounts (esp32/src/accounts.h): board settings and .env names, in order.
+EXTRA_ACCOUNTS = [("imap_user2", "imap_pass2", "GMAIL_ADDRESS_2", "GMAIL_APP_PASSWORD_2"),
+                  ("imap_user3", "imap_pass3", "GMAIL_ADDRESS_3", "GMAIL_APP_PASSWORD_3")]
+OPTIONAL = [(u, ue) for u, _, ue, _ in EXTRA_ACCOUNTS] + [(p, pe) for _, p, _, pe in EXTRA_ACCOUNTS] + [
+            ("api_key", "ESP_ANTHROPIC_API_KEY"), ("vip", "ESP_VIP_LIST"),
             ("relay_url", "RELAY_URL"), ("relay_secret", "RELAY_BOARD_SECRET"),
             ("style", "DRAFT_STYLE"), ("ai_cap", "AI_DAILY_CAP"),
             # Public values: the board checks every Discord button press with them.
@@ -97,7 +103,7 @@ OPTIONAL = [("api_key", "ESP_ANTHROPIC_API_KEY"), ("vip", "ESP_VIP_LIST"),
             ("phone_mac", "PHONE_WIFI_MAC")]
 # Built from several .env values by `provision` (briefing_setting, weather_setting).
 DERIVED = ("brief", "wx", "echo")
-HIDDEN = ("wifi_pass", "imap_pass", "api_key", "relay_secret", "cal_pass")
+HIDDEN = ("wifi_pass", "imap_pass", "imap_pass2", "imap_pass3", "api_key", "relay_secret", "cal_pass")
 SCHEDULE_HEADING = "## My schedule"
 LABELS = {"urgent": "URGENT", "needs_reply": "REPLY", "task": "TASK", "fyi": "FYI", "noise": "NOISE",
           "bulk": "BULK", "unsorted": "UNSORTED"}
@@ -293,6 +299,21 @@ def cmd_provision(board, wait=60):
         v = (config.env(env_name) or "").strip()
         if v:
             values[key] = v
+    seen = {values["imap_user"].strip().lower()}
+    for user_key, pass_key, user_env, pass_env in EXTRA_ACCOUNTS:
+        if bool(values.get(user_key)) != bool(values.get(pass_key)):
+            sys.exit(f"Set both {user_env} and {pass_env} (or neither) in .env.")
+        if not values.get(user_key):
+            continue
+        values[pass_key] = values[pass_key].replace(" ", "")
+        if not (len(values[pass_key]) == 16 and values[pass_key].isalpha()):
+            sys.exit(f"{pass_env} isn't an app password (those are 16 letters). Sign in to that Google account and "
+                     "create one at https://myaccount.google.com/apppasswords (needs 2-Step Verification).")
+        if "@" not in values[user_key]:
+            sys.exit(f"{user_env} should be the Gmail address of that account.")
+        if values[user_key].strip().lower() in seen:
+            sys.exit(f"{user_env} is the same address as another account in .env.")
+        seen.add(values[user_key].strip().lower())
     key = values.get("api_key")
     if key and not (key.startswith("sk-ant-") and 40 <= len(key) <= 200 and " " not in key):
         sys.exit("ESP_ANTHROPIC_API_KEY doesn't look like an Anthropic API key (they start with sk-ant-).")
@@ -361,8 +382,10 @@ def cmd_provision(board, wait=60):
         b64 = base64.b64encode(values[key].encode("utf-8")).decode("ascii")
         ev = board.request(f"SET {key} {b64}", {"ok"})
         if not ev or ev.get("evt") != "ok":
+            if key.startswith("imap_") and (ev or {}).get("msg") == "unknown setting":
+                sys.exit("This firmware has no extra Gmail accounts yet. Update it first: python manage.py esp release")
             sys.exit(f"Saving {key} failed: {(ev or {}).get('msg', 'no answer')}")
-        if key in ("imap_user", "cal_user"):
+        if key in ("imap_user", "imap_user2", "imap_user3", "cal_user"):
             shown = mask_email(values[key])
         elif key in ("brief", "wx", "echo", "phone_mac"):
             shown = values[key]
@@ -375,6 +398,13 @@ def cmd_provision(board, wait=60):
         else:
             shown = "(hidden)" if key in HIDDEN else (values[key] if key == "relay_url" else "(set)")
         out(f"  saved {key:10} {shown}")
+    # An extra account taken out of .env is taken off the board too.
+    for user_key, pass_key, _, _ in EXTRA_ACCOUNTS:
+        if user_key not in values:
+            for key in (user_key, pass_key):
+                ev = board.request(f"SET {key} ", {"ok"})
+                if not ev or ev.get("evt") != "ok":
+                    break  # older firmware without extra accounts: nothing to clear
     if "api_key" not in values:
         out("  no ESP_ANTHROPIC_API_KEY in .env: new mail is reported, but not sorted by Haiku")
     if "relay_secret" not in values:
@@ -416,6 +446,13 @@ def cmd_status(board):
     out(f"Wi-Fi     {wifi}")
     out(f"Time      {'ok' if ev.get('time_ok') else 'not set yet'}")
     out(f"Gmail     {ev.get('imap')}   {ev.get('user', '')}   last message #{ev.get('last_uid')}")
+    for a in ev.get("accounts") or []:
+        state = {"ok": "checked", "waiting": "not checked yet", "error": "LAST CHECK FAILED",
+                 "rejected": "Gmail REFUSED the app password (make a new one, then esp provision)"}.get(a.get("state"),
+                                                                                                    a.get("state"))
+        when = f", {a['checked_s'] // 60} min ago" if a.get("checked_s") is not None else ""
+        line = f"Gmail {a.get('n')}   {state}{when}   {a.get('user', '')}   next check in {a.get('next_s', 0) // 60} min"
+        out(line + (f"   ({a['err']})" if a.get("err") else ""))
     if ev.get("missing"):
         out(f"Missing   {ev['missing']}  -> run: python manage.py esp provision")
     ai = {"on": "on", "no_key": "off (no API key)", "key_rejected": "off (API key rejected)"}.get(ev.get("ai"), "?")
@@ -567,6 +604,8 @@ def describe(ev):
             sender += f" <{ev.get('addr')}>"
         label = LABELS.get(ev.get("cat"), "NEW MAIL") if "cat" in ev else "NEW MAIL"
         num = f"#{ev['uid']}" if ev.get("uid") else ""
+        if ev.get("acct"):
+            num += f" (Gmail {ev['acct']})"
         text = f"{label:9} {sender}   {num}\n          {ev.get('subject') or '(no subject)'}"
         if ev.get("summary"):
             text += f"\n          -> {ev['summary']}"
@@ -603,6 +642,8 @@ def describe(ev):
         return f"daily AI budget reached: ${ev.get('spent_usd')} of ${ev.get('cap_usd')}; AI off until midnight"
     if kind == "imap" and ev.get("state") == "idle":
         return f"waiting for mail ({ev.get('user')})"
+    if kind == "imap" and ev.get("state") == "checked":
+        return f"checked Gmail {ev.get('acct')} ({ev.get('user')})"
     if kind == "wifi":
         return "Wi-Fi connected"
     if kind == "error":
