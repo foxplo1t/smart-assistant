@@ -1,0 +1,837 @@
+"""Call-me server: receives hook requests locally, places Twilio calls, handles the call webhooks.
+
+Flow: a hook (Stop / PermissionRequest) POSTs to /internal/*, which creates a *job* with an asyncio
+future and waits on it. Jobs are placed into calls by a single worker (one call at a time). Jobs
+that become due while you're already on a call are added to that call. Your spoken answer resolves
+the job's future, the hook returns, and Claude wakes with the answer.
+"""
+import asyncio
+import base64
+import collections
+import hmac
+import json
+import secrets
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse, Response
+from twilio.twiml.voice_response import VoiceResponse
+
+import config
+import local_stt
+import phrases as P
+import providers
+import speech
+
+log = config.get_logger()
+
+jobs = {}  # job id -> job dict
+waiters = {}  # session_id -> (task, job): Stop-hook jobs in their grace period
+typed_at = {}  # session_id -> last time you typed there
+titles = {}  # session_id -> session title (when Claude Code provides one)
+call_times = []  # timestamps of placed calls (rate limit)
+state = {"call": None, "tunnel_failures": 0, "remote_at": 0.0}
+PROV = providers.get()
+delivered_at = {}  # session_id -> when we last woke it with a phone answer
+queue = None
+FINAL_STATUSES = ("completed", "busy", "no-answer", "failed", "canceled")
+HINTS = "yes, no, repeat, details, skip, confirm approve, option one, option two, option three"
+
+
+# =============================== helpers ===============================
+def where(job):
+    t = job.get("title") or titles.get(job.get("session_id"))
+    return f"{job['folder']}" + (f", in the session {t}" if t else "")
+
+
+def user_acted(job):
+    if job["kind"] == "test":
+        return False
+    return job["future"].done() or typed_at.get(job["session_id"], 0) > job["t0"]
+
+
+def on_other_device():
+    """True while you're using Claude from another device (e.g. the phone app): a message arrived
+    while this PC was idle, it's less than REMOTE_QUIET_MINUTES ago, and the PC is still untouched."""
+    if not config.REMOTE_QUIET_MINUTES or not state["remote_at"]:
+        return False
+    since = time.time() - state["remote_at"]
+    return since < config.REMOTE_QUIET_MINUTES * 60 and config.pc_idle_seconds() >= since - 5
+
+
+def paused_reason():
+    return config.calls_paused() or ("you're using Claude on another device" if on_other_device() else "")
+
+
+def resolve(job, **result):
+    f = job.get("future")
+    if f is not None and not f.done():
+        f.set_result(result or {"reason": "done"})
+
+
+def finish(job, outcome, **result):
+    job["final"] = True
+    job["outcome"] = outcome
+    resolve(job, **(result or {"reason": outcome}))
+    log.info(f"Job {job['id']} ({job['kind']}, {job['folder']}): {outcome}")
+
+
+async def local_only(request: Request):
+    await request.body()  # read it first: refusing with an unread body can reset the connection
+    if request.headers.get("cf-ray") or request.headers.get("cf-connecting-ip"):
+        raise HTTPException(403)
+    tok = config.local_token()
+    if not tok or not hmac.compare_digest(request.headers.get("x-local-token", ""), tok):
+        raise HTTPException(403)
+
+
+def pin_call_sid(job, sid):
+    call = job.get("call") or {}
+    call["sid"] = sid
+    for j in call.get("jobs", [job]):
+        j["call_sid"] = sid
+    log.info(f"Call id learned from first webhook: {sid}")
+
+
+async def twilio_params(request: Request):
+    """Authenticate a provider webhook and return its params.
+
+    Signed requests must carry a valid signature (X-Twilio-Signature, or Telnyx's Ed25519 headers once
+    TELNYX_PUBLIC_KEY is set). Requests without any signature (Twilio's trial proxy; Telnyx before the
+    public key is configured) are accepted only if the per-job 128-bit secret in the URL matches and the
+    CallSid matches the call we placed. When the provider didn't return a CallSid at placement (Telnyx),
+    the first secret-authenticated request pins it, and every later request must match it.
+    """
+    raw = await request.body()
+    params = providers.parse_body(raw, request.headers.get("content-type", ""))
+    url = config.public_url() + request.url.path + (f"?{request.url.query}" if request.url.query else "")
+    what = f"{request.url.path} (ua={request.headers.get('user-agent', '')})"
+    verdict = PROV.verify(request, raw, url, params)
+    if verdict is True:
+        signed_job = jobs.get(request.query_params.get("jid", ""))
+        if signed_job and str(signed_job.get("call_sid", "")).startswith("pending-") and providers.call_id(params):
+            pin_call_sid(signed_job, providers.call_id(params))
+        return params
+    if verdict is False:
+        log.warning(f"Rejected {what}: invalid signature")
+        raise HTTPException(403, "invalid signature")
+    job = jobs.get(request.query_params.get("jid", ""))
+    for _ in range(50):  # the call may still be being placed; wait for its id
+        if not job or job.get("call_sid"):
+            break
+        await asyncio.sleep(0.1)
+    sid = providers.call_id(params)
+    if job is not None and hmac.compare_digest(request.query_params.get("k", ""), job["secret"]) \
+            and PROV.account_ok(params) and sid:
+        if str(job.get("call_sid", "")).startswith("pending-"):  # pin the real CallSid on first contact
+            pin_call_sid(job, sid)
+        if sid == job.get("call_sid"):
+            return params
+    log.warning(f"Rejected {what}: unsigned and secret/CallSid did not match")
+    raise HTTPException(403, "unauthenticated")
+
+
+# =============================== TwiML ===============================
+def act(job, path):
+    return f"{config.public_url()}/twilio/{path}?jid={job['id']}&k={job['secret']}"
+
+
+def twiml(vr):
+    return Response(str(vr), media_type="application/xml")
+
+
+def stream_url(job):
+    """Where the provider sends your side of the call (see media_stream)."""
+    base = config.public_url()
+    base = "wss://" + base[len("https://"):] if base.startswith("https://") else base.replace("http://", "ws://", 1)
+    return f"{base}/twilio/stream/{job['id']}/{job['secret']}"
+
+
+def ask(job, text):
+    """Say text, then listen; the reply goes to /twilio/gather for this job."""
+    hints = HINTS
+    if job["kind"] == "ask":
+        labels = [o.get("label", "") for o in job["questions"][job["qi"]].get("options") or []]
+        hints = ", ".join([*labels, HINTS])[:900]
+    call = job.get("call")
+    stream = None
+    if call is not None:
+        if local_stt.ENABLED and not call.get("stream_started"):
+            call["stream_started"] = True  # once per call; it runs until the call ends
+            stream = stream_url(job)
+        call["listen_from"] = time.time()  # your reply to this is in the audio from here on
+    return Response(PROV.gather(act(job, "gather"), text, hints, stream), media_type="application/xml")
+
+
+def say(node, text):
+    node.say(text, voice=config.TTS_VOICE)
+
+
+def hangup(text):
+    vr = VoiceResponse()
+    say(vr, text)
+    vr.hangup()
+    return twiml(vr)
+
+
+def current_question(job):
+    """What to (re)ask for this job given its stage."""
+    if job["stage"] == "confirm":
+        if job["kind"] == "ask":
+            return P.readback_choice(", ".join(job["candidate"]))
+        return P.readback(job["candidate"])
+    if job["kind"] == "ask":
+        return speech.ask_prompt(job["questions"][job["qi"]], job["qi"] + 1, len(job["questions"]))
+    return job["question"]
+
+
+def next_or_hangup(job, said):
+    """Move the call on to its next pending job, or say goodbye."""
+    call = job.get("call") or {}
+    for nxt in call.get("jobs", []):
+        if nxt.get("final"):
+            continue
+        if user_acted(nxt):
+            finish(nxt, "skipped: you already responded")
+            continue
+        nxt["stage"] = "answer"
+        return ask(nxt, f"{said} {P.NEXT} {nxt['intro']} {current_question(nxt)}")
+    call["ended"] = True
+    return hangup(f"{said} {P.GOODBYE}")
+
+
+# =============================== jobs ===============================
+def new_job(p, kind, **extra):
+    job = dict(id=uuid.uuid4().hex[:12], secret=secrets.token_hex(16), kind=kind,
+               session_id=p.get("session_id"), folder=Path(p.get("cwd") or ".").name or "your project",
+               title=p.get("session_title"), t0=time.time(), attempt=1, destructive=False,
+               future=asyncio.get_running_loop().create_future(), stage="answer", candidate=None,
+               readbacks=0, silences=0, final=False, outcome=None, details="", qi=0, answers={})
+    job.update(extra)
+    jobs[job["id"]] = job
+    return job
+
+
+async def enqueue(job):
+    paused = paused_reason()
+    if paused and job["kind"] != "test":
+        finish(job, f"not called: {paused}")
+        return
+    call = state["call"]
+    if call and call.get("sid") and not call.get("ended"):  # ringing or in progress: join it
+        job["call"] = call
+        job["call_sid"] = call["sid"]
+        if job["attempt"] < call["jobs"][0]["attempt"]:
+            job["attempt"] = call["jobs"][0]["attempt"]
+        call["jobs"].append(job)
+        log.info(f"Added job {job['id']} ({job['folder']}) to the current call")
+        return
+    await queue.put(job)
+
+
+def due_soon(within):
+    """Other sessions whose grace period ends within `within` seconds (so we can call once)."""
+    now = time.time()
+    return [j for _, j in waiters.values()
+            if not j.get("final") and not j.get("queued") and j["t0"] + config.IDLE_MINUTES * 60 <= now + within]
+
+
+async def stop_waiter(job, p):
+    """Grace period, then wait until you're away from the PC and calls are allowed, then queue."""
+    await asyncio.sleep(config.IDLE_MINUTES * 60)
+    deadline = job["t0"] + 50 * 60  # the Stop hook itself times out after an hour
+    while True:
+        if user_acted(job):
+            return
+        away = not config.AWAY_CHECK or config.pc_idle_seconds() >= config.IDLE_MINUTES * 60
+        paused = paused_reason()
+        if away and not paused:
+            break
+        if paused == "turned off":
+            finish(job, "not called: turned off")
+            return
+        if time.time() > deadline:
+            finish(job, "not called: " + (paused or "you stayed at the PC"))
+            return
+        await asyncio.sleep(15)
+    msg = p.get("last_assistant_message") or speech.last_assistant_text(p.get("transcript_path"))
+    question = await asyncio.to_thread(speech.question_from, msg)
+    job.update(question=question, details=msg, intro=P.regarding(where(job)), queued=True)
+    log.info(f"Queueing job {job['id']}: {job['intro']} {question}")
+    await enqueue(job)
+
+
+async def retry_later(batch):
+    await asyncio.sleep(config.RETRY_MINUTES * 60)
+    for job in batch:
+        if user_acted(job):
+            finish(job, "retry cancelled: you responded")
+        else:
+            job["attempt"] = 2
+            await enqueue(job)
+
+
+# =============================== calling ===============================
+def tunnel_ok():
+    url = config.public_url()
+    if config.DRY_RUN:
+        return bool(url)
+    if not url:
+        return False
+    try:
+        with urllib.request.urlopen(url + "/health", timeout=10) as r:
+            return r.status == 200
+    except (urllib.error.URLError, OSError):
+        return False
+
+
+def restart_tunnel():
+    log.warning("Tunnel unreachable; restarting it")
+    r = subprocess.run([sys.executable, str(config.BASE / "manage.py"), "restart-tunnel"],
+                       capture_output=True, text=True, timeout=200, creationflags=0x08000000)
+    log.info(f"Tunnel restart: {(r.stdout or r.stderr).strip()[-200:]}")
+    return tunnel_ok()
+
+
+async def watchdog():
+    while True:
+        await asyncio.sleep(180)
+        if await asyncio.to_thread(tunnel_ok):
+            state["tunnel_failures"] = 0
+            continue
+        state["tunnel_failures"] += 1
+        if state["tunnel_failures"] >= 2 and not state["call"]:
+            await asyncio.to_thread(restart_tunnel)
+            state["tunnel_failures"] = 0
+
+
+async def worker():
+    while True:
+        batch = [await queue.get()]
+        while not queue.empty():  # bundle everything already due into one call
+            batch.append(queue.get_nowait())
+        # Another session about to be due? Wait for it (up to BATCH_SECONDS) so you get one call.
+        deadline = time.time() + config.BATCH_SECONDS
+        if batch[0]["kind"] != "test" and due_soon(config.BATCH_SECONDS):
+            log.info("Another session is about to need you; waiting briefly to make it one call")
+            while time.time() < deadline and due_soon(deadline - time.time()):
+                await asyncio.sleep(1)
+                while not queue.empty():
+                    batch.append(queue.get_nowait())
+        try:
+            await run_call(batch)
+        except Exception as e:
+            log.exception(f"Call crashed: {e}")
+            for j in batch:
+                if not j.get("final"):
+                    finish(j, f"error: {e}")
+        finally:
+            state["call"] = None
+
+
+async def place_call(first):
+    if not config.DRY_RUN:
+        local_stt.warm()  # loads while the phone rings
+    return await asyncio.to_thread(PROV.place_call, act(first, "voice"), act(first, "status"))
+
+
+async def run_call(batch):
+    batch = [j for j in batch if j["kind"] == "test" or not user_acted(j)
+             or finish(j, "skipped: you already responded")]
+    if not batch:
+        return
+    now = time.time()
+    call_times[:] = [t for t in call_times if t > now - 3600]
+    if len(call_times) >= config.MAX_CALLS_PER_HOUR:
+        for j in batch:
+            finish(j, f"not called: limit of {config.MAX_CALLS_PER_HOUR} calls per hour reached")
+        return
+    if not await asyncio.to_thread(tunnel_ok) and not await asyncio.to_thread(restart_tunnel):
+        for j in batch:
+            finish(j, "not called: tunnel is down")
+        return
+    first = batch[0]
+    call = dict(sid=None, jobs=batch, answered=False, ended=False, status=None, done=asyncio.Event())
+    state["call"] = call
+    for j in batch:
+        j["call"] = call
+    try:
+        sid = await place_call(first)
+    except providers.ProviderError as e:
+        for j in batch:
+            finish(j, f"call failed: {e}")
+        return
+    call["sid"] = sid
+    call_times.append(time.time())
+    for j in call["jobs"]:
+        j["call_sid"] = sid
+    log.info(f"Calling you (attempt {first['attempt']}) with {len(batch)} item(s), call {sid}")
+
+    end = time.time() + 25 * 60
+    while time.time() < end and not call["done"].is_set():
+        try:
+            await asyncio.wait_for(call["done"].wait(), timeout=10)
+        except asyncio.TimeoutError:  # status callbacks may be disallowed: poll instead
+            status_now = await asyncio.to_thread(PROV.fetch_status, call["sid"])
+            if status_now in FINAL_STATUSES:
+                call["status"] = status_now
+                call["done"].set()
+    call["ended"] = True
+    call.pop("audio", None)  # the call's audio only ever lives in memory, and only during the call
+    left = [j for j in call["jobs"] if not j.get("final")]
+    log.info(f"Call {sid} ended ({call['status']}); {len(left)} item(s) unanswered")
+    if not left:
+        return
+    if left[0]["attempt"] == 1 and left[0]["kind"] != "test":
+        if call["answered"]:  # you hung up early: try the rest again soon
+            for j in left:
+                j["attempt"] = 2
+                await queue.put(j)
+        else:
+            log.info(f"No answer; retrying in {config.RETRY_MINUTES:g} minutes")
+            asyncio.create_task(retry_later(left))
+    else:
+        for j in left:
+            finish(j, "gave up: no answer")
+
+
+# =============================== local speech recognition ===============================
+LOCAL_WAIT_S = float(config.env("LOCAL_STT_WAIT_SECONDS", "4"))
+LOCAL_HINT = "Claude."  # a word the phone's recognition keeps mishearing ("Claw"); a list makes Whisper list
+
+
+async def stt_janitor():
+    while True:
+        await asyncio.sleep(60)
+        if not state["call"] or state["call"].get("ended"):
+            await asyncio.to_thread(local_stt.unload_if_idle)
+
+
+def understood(job, heard):
+    """Can this step of the call use `heard`? (If not, the PC's recognition gets a try.)"""
+    if speech.command(heard):
+        return True
+    if job["stage"] == "confirm":
+        return speech.is_yes(heard) or speech.is_reject(heard)
+    if job["kind"] == "permission":
+        return speech.permission_choice(heard, job["destructive"]) is not None
+    if job["kind"] == "ask":
+        return not speech.match_options(heard, job["questions"][job["qi"]])[1]
+    return bool(heard)
+
+
+def free_answer(job):
+    """A reply in your own words (sent to Claude): accuracy matters most, so the PC always checks it."""
+    return job["stage"] == "answer" and job["kind"] in ("question", "test")
+
+
+async def hear_locally(job):
+    """Your reply to the current question, recognised on this PC from the streamed call audio."""
+    call = job.get("call") or {}
+    since, audio = call.get("listen_from"), call.get("audio")
+    if not since or not audio:
+        return None
+    await asyncio.sleep(0.3)  # the last frames of the reply may still be on their way
+    data = b"".join(chunk for t, chunk in list(audio) if t >= since - 0.5)
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(local_stt.transcribe, data, LOCAL_HINT, LOCAL_WAIT_S),
+                                      timeout=LOCAL_WAIT_S + 1)
+    except asyncio.TimeoutError:
+        log.warning(f"Local recognition took over {LOCAL_WAIT_S:g}s; using the phone's result")
+        return None
+    except Exception as e:  # noqa: BLE001 - never let the backup break a call
+        log.warning(f"Local recognition failed: {type(e).__name__}: {e}")
+        return None
+
+
+# =============================== app ===============================
+@asynccontextmanager
+async def lifespan(app):
+    global queue
+    queue = asyncio.Queue()
+    tasks = [asyncio.create_task(worker()), asyncio.create_task(stt_janitor())]
+    if not config.DRY_RUN:
+        tasks.append(asyncio.create_task(watchdog()))
+    log.info(f"Server up on port {config.PORT} via {PROV.name}{' (DRY RUN)' if config.DRY_RUN else ''}")
+    yield
+    for t in tasks:
+        t.cancel()
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.get("/health")
+async def health():
+    return {"ok": True}
+
+
+@app.post("/internal/typed")
+async def typed(request: Request):
+    await local_only(request)
+    p = await request.json()
+    sid = p.get("session_id")
+    typed_at[sid] = time.time()
+    idle = p.get("pc_idle_seconds")
+    if idle is not None:
+        if idle < 30:
+            state["remote_at"] = 0.0  # typed at this PC: you're here
+        elif time.time() - delivered_at.get(sid, 0) > 120:  # not our own phone-answer wake-up
+            state["remote_at"] = time.time()
+            log.info("A message came from another device (this PC is idle); "
+                     f"no calls for {config.REMOTE_QUIET_MINUTES:g} min unless you're back at the PC")
+    if p.get("session_title"):
+        titles[sid] = p["session_title"]
+    w = waiters.pop(sid, None)
+    if w:
+        w[0].cancel()
+        if not w[1].get("final"):
+            finish(w[1], "cancelled: you typed")
+    return {"ok": True}
+
+
+@app.post("/internal/stop")
+async def stop_hook(request: Request):
+    """Async Stop hook: returns {answer} once you've answered by phone, else {reason}."""
+    await local_only(request)
+    p = await request.json()
+    sid = p.get("session_id")
+    old = waiters.pop(sid, None)
+    if old:
+        old[0].cancel()
+        resolve(old[1], reason="superseded")
+    job = new_job(p, "question")
+    waiters[sid] = (asyncio.create_task(stop_waiter(job, p)), job)
+    log.info(f"Claude finished in {where(job)}; will call after {config.IDLE_MINUTES:g} min if you're away")
+    result = await job["future"]
+    if waiters.get(sid, (None, None))[1] is job:
+        waiters.pop(sid, None)
+    return result
+
+
+async def wait_unless_back(job):
+    """Wait for a dialog job; if you come back to the PC before picking up, give up so the
+    normal dialog shows."""
+    while not job["future"].done():
+        await asyncio.wait([job["future"]], timeout=5)
+        call = job.get("call") or {}
+        if (not job["future"].done() and config.AWAY_CHECK and not call.get("answered")
+                and config.pc_idle_seconds() < 20):
+            finish(job, "you're back at the PC; showing the dialog instead")
+    return job["future"].result()
+
+
+@app.post("/internal/permission")
+async def permission_hook(request: Request):
+    await local_only(request)
+    p = await request.json()
+    if paused_reason():
+        return {"reason": paused_reason()}
+    desc, destructive = speech.describe_tool({"name": p.get("tool_name"), "input": p.get("tool_input")})
+    tail = P.PERM_DESTRUCTIVE if destructive else P.PERM_ASK
+    job = new_job(p, "permission", destructive=destructive)
+    job.update(intro=P.permission(where(job), desc), question=tail,
+               details=f"The tool is {p.get('tool_name')}. {desc}.")
+    log.info(f"Queueing permission job {job['id']}: {job['intro']}")
+    await enqueue(job)
+    return await wait_unless_back(job)
+
+
+@app.post("/internal/ask")
+async def ask_hook(request: Request):
+    """AskUserQuestion dialog (via PermissionRequest): answer the multiple-choice questions by phone."""
+    await local_only(request)
+    p = await request.json()
+    if paused_reason():
+        return {"reason": paused_reason()}
+    tool_input = p.get("tool_input") or {}
+    questions = [q for q in tool_input.get("questions") or [] if q.get("question")]
+    if not questions:
+        return {"reason": "no questions"}
+    job = new_job(p, "ask", questions=questions, tool_input=tool_input)
+    job.update(intro=P.questions_intro(where(job), len(questions)),
+               details=" ".join(speech.ask_prompt(q, i, len(questions)) for i, q in enumerate(questions, 1)))
+    log.info(f"Queueing ask job {job['id']}: {len(questions)} question(s)")
+    await enqueue(job)
+    return await wait_unless_back(job)
+
+
+@app.post("/internal/test")
+async def test_call(request: Request):
+    await local_only(request)
+    data = await request.json()
+    job = new_job({"cwd": "test"}, "test", intro="This is a test call.",
+                  question=data.get("text") or "Say anything.")
+    await queue.put(job)
+    return {"id": job["id"]}
+
+
+@app.get("/internal/job/{jid}")
+async def job_status(jid: str, request: Request):
+    await local_only(request)
+    j = jobs.get(jid)
+    if not j:
+        return JSONResponse({"error": "unknown"}, 404)
+    call = j.get("call") or {}
+    done = call.get("done")
+    return {"status": call.get("status"), "answered": call.get("answered", False), "outcome": j["outcome"],
+            "finished": bool(j.get("final")) or bool(done and done.is_set())}
+
+
+@app.get("/internal/status")
+async def status_info(request: Request):
+    await local_only(request)
+    now = time.time()
+    call = state["call"]
+    return {
+        "paused": paused_reason(),
+        "waiting": [{"where": where(j), "since_min": round((now - j["t0"]) / 60, 1)}
+                    for _, j in waiters.values() if not j.get("final")],
+        "queued": queue.qsize(),
+        "call": None if not call else {"answered": call["answered"], "items": len(call["jobs"])},
+        "calls_last_hour": len([t for t in call_times if t > now - 3600]),
+    }
+
+
+if config.DRY_RUN:  # test-only introspection (tests/sim_test.py); never exists in normal runs
+    @app.get("/internal/debug/call")
+    async def debug_call(request: Request):
+        await local_only(request)
+        call = state["call"]
+        if not call or not call.get("sid"):
+            return {"call": None}
+        return {"call": {"sid": call["sid"], "answered": call["answered"],
+                         "jobs": [{"id": j["id"], "secret": j["secret"], "kind": j["kind"],
+                                   "final": j.get("final")} for j in call["jobs"]]}}
+
+
+# =============================== Twilio webhooks ===============================
+@app.websocket("/twilio/stream/{jid}/{key}")
+async def media_stream(ws: WebSocket, jid: str, key: str):
+    """Your side of the call, from the provider (TeXML/TwiML <Start><Stream>), kept in memory for
+    the last 90 s so hear_locally() can re-read a reply. Needs the call's 128-bit secret."""
+    job = jobs.get(jid)
+    call = (job or {}).get("call")
+    if not job or not call or call.get("ended") or not hmac.compare_digest(key, job["secret"]):
+        log.warning("Rejected a media stream: no such call, or wrong key")
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    audio = call.setdefault("audio", collections.deque())
+    frames = 0
+    try:
+        while True:
+            msg = json.loads(await ws.receive_text())
+            event = msg.get("event")
+            if event == "start":
+                st = msg.get("start") or {}
+                fmt = st.get("media_format") or st.get("mediaFormat") or {}
+                enc = str(fmt.get("encoding") or "").upper()
+                log.info(f"Call audio streaming to this PC ({enc or '?'}, {fmt.get('sample_rate') or fmt.get('sampleRate')} Hz)")
+                if enc not in ("PCMU", "AUDIO/X-MULAW", ""):
+                    log.warning(f"Unexpected call audio format {enc}; the PC can't read it")
+                    break
+                local_stt.warm()
+            elif event == "media":
+                m = msg.get("media") or {}
+                if str(m.get("track", "inbound")).startswith("inbound"):
+                    now = time.time()
+                    audio.append((now, base64.b64decode(m.get("payload") or "")))
+                    frames += 1
+                    while audio and audio[0][0] < now - 90:
+                        audio.popleft()
+            elif event == "stop" or call.get("ended"):
+                break
+    except WebSocketDisconnect:
+        pass
+    except ValueError as e:
+        log.warning(f"Bad media stream message: {e}")
+    finally:
+        log.info(f"Call audio stream closed after {frames} frames ({frames * 20 / 1000:.0f}s)")
+
+
+
+@app.post("/twilio/voice")
+async def voice(request: Request, jid: str):
+    p = await twilio_params(request)
+    job = jobs.get(jid)
+    if not job or not job.get("call"):
+        return hangup(P.EXPIRED)
+    call = job["call"]
+    answered_by = p.get("AnsweredBy", "")
+    if answered_by.startswith("machine") or answered_by == "fax":  # voicemail: hang up silently
+        log.info("Call reached voicemail; hanging up")
+        vr = VoiceResponse()
+        vr.hangup()
+        return twiml(vr)
+    call["answered"] = True
+    log.info(f"You answered the call ({len(call['jobs'])} item(s))")
+    if job["kind"] == "test":
+        return ask(job, f"{P.greeting()} {job['intro']} {job['question']}")
+    pending = [j for j in call["jobs"] if not j.get("final")]
+    greet = P.greeting(len(pending))
+    if job.get("final") or user_acted(job):
+        if not job.get("final"):
+            finish(job, "skipped: you already responded")
+        return next_or_hangup(job, greet)
+    return ask(job, f"{greet} {job['intro']} {current_question(job)}")
+
+
+@app.post("/twilio/gather")
+async def gather(request: Request, jid: str):
+    p = await twilio_params(request)
+    job = jobs.get(jid)
+    if not job:
+        return hangup(P.EXPIRED)
+    heard = providers.speech_result(p)
+    log.info(f"Job {jid} heard: {heard!r} (confidence {p.get('Confidence')})")
+
+    try:
+        confidence = float(p.get("Confidence") or 1.0)
+    except ValueError:
+        confidence = 1.0
+    unclear = bool(heard) and confidence < 0.2  # e.g. "Foreign speech." at 0.06 = recogniser gave up
+
+    # The PC's own recognition (bigger model, understands Greek) re-reads the reply when the
+    # phone's missed it, didn't fit the question, or was an answer in your own words.
+    free = free_answer(job)
+    if free or not heard or unclear or not understood(job, heard):
+        local = await hear_locally(job)
+        # Use the PC's version if the phone heard nothing usable, or it fits where the phone's didn't.
+        if local and (free or not heard or unclear or understood(job, local["text"])):
+            log.info(f"Job {jid} heard on the PC: {local['text']!r} ({local['language']}, {local['seconds']}s)"
+                     f" instead of {heard!r}")
+            heard, unclear = local["text"], False
+
+    if not heard or unclear:
+        job["silences"] += 1
+        if job["silences"] >= 3:
+            finish(job, "no clear speech")
+            return next_or_hangup(job, P.GIVE_UP_UNCLEAR)
+        lead = P.UNCLEAR if unclear else P.SILENCE
+        return ask(job, f"{lead} {current_question(job)}")
+
+    cmd = speech.command(heard)
+    if cmd == "repeat":
+        return ask(job, f"{job['intro']} {current_question(job)}")
+    if cmd == "details":
+        return ask(job, f"{P.DETAILS} {speech.details_text(job['details'])} {current_question(job)}")
+    if cmd == "snooze":
+        config.SNOOZE_FILE.write_text(str(time.time() + 3600))
+        call = job.get("call") or {}
+        for j in call.get("jobs", [job]):
+            if not j.get("final"):
+                finish(j, "snoozed by phone")
+        call["ended"] = True
+        return hangup(P.SNOOZED)
+    if cmd == "skip":
+        finish(job, "skipped by phone")
+        return next_or_hangup(job, P.SKIPPED)
+
+    if job["kind"] == "permission":
+        return handle_permission(job, heard)
+    if job["kind"] == "ask":
+        return handle_ask(job, heard)
+    return handle_answer(job, heard)
+
+
+def readback_limit(job):
+    job["readbacks"] += 1
+    if job["readbacks"] > 3:
+        finish(job, "not confirmed after 3 tries")
+        return next_or_hangup(job, P.GIVE_UP_CONFIRM)
+    return None
+
+
+def handle_answer(job, heard):
+    if job["stage"] == "confirm":
+        if speech.is_yes(heard):
+            return deliver(job, job["candidate"])
+        if speech.is_reject(heard):
+            job["stage"] = "answer"
+            return ask(job, P.AGAIN)
+    stop = readback_limit(job)
+    if stop:
+        return stop
+    job["candidate"] = speech.clean_answer(heard)
+    job["stage"] = "confirm"
+    return ask(job, current_question(job))
+
+
+def deliver(job, answer):
+    if job["kind"] == "test":
+        finish(job, f"test answer confirmed: {answer}")
+        return next_or_hangup(job, P.TEST_DONE)
+    if user_acted(job):
+        finish(job, "skipped: you already answered at the keyboard")
+        return next_or_hangup(job, P.ALREADY)
+    delivered_at[job["session_id"]] = time.time()
+    finish(job, f"sent to Claude: {answer}", answer=answer)
+    return next_or_hangup(job, P.SENT)
+
+
+def handle_permission(job, heard):
+    choice = speech.permission_choice(heard, job["destructive"])
+    if choice in (None, "need_confirm"):
+        job["readbacks"] += 1
+        if job["readbacks"] >= 3:
+            finish(job, "permission: no clear answer, left for the dialog")
+            return next_or_hangup(job, P.PERM_GIVE_UP)
+        if choice == "need_confirm":
+            msg = P.PERM_NEED_CONFIRM
+        else:
+            msg = P.PERM_UNCLEAR_DESTRUCTIVE if job["destructive"] else P.PERM_UNCLEAR
+        return ask(job, msg)
+    if user_acted(job):
+        finish(job, "skipped: you already handled it")
+        return next_or_hangup(job, P.ALREADY)
+    finish(job, f"permission {choice}", decision=choice)
+    return next_or_hangup(job, P.ALLOWED if choice == "allow" else P.DENIED)
+
+
+def handle_ask(job, heard):
+    q = job["questions"][job["qi"]]
+    if job["stage"] == "confirm":
+        if speech.is_yes(heard):
+            job["answers"][q["question"]] = ", ".join(job["candidate"])
+            job["qi"] += 1
+            job["stage"] = "answer"
+            job["readbacks"] = 0
+            if job["qi"] < len(job["questions"]):
+                return ask(job, f"{P.NOTED} {current_question(job)}")
+            if user_acted(job):
+                finish(job, "skipped: you already answered")
+                return next_or_hangup(job, P.ALREADY)
+            updated = dict(job["tool_input"], answers=job["answers"])
+            delivered_at[job["session_id"]] = time.time()
+            finish(job, f"answered: {job['answers']}", decision="allow", updatedInput=updated)
+            return next_or_hangup(job, P.SENT)
+        if speech.is_reject(heard):
+            job["stage"] = "answer"
+            return ask(job, f"{P.AGAIN_SHORT} {current_question(job)}")
+    stop = readback_limit(job)
+    if stop:
+        return stop
+    labels, _custom = speech.match_options(heard, q)
+    job["candidate"] = labels
+    job["stage"] = "confirm"
+    return ask(job, current_question(job))
+
+
+@app.post("/twilio/status")
+async def status(request: Request, jid: str):
+    p = await twilio_params(request)
+    job = jobs.get(jid)
+    call = (job or {}).get("call")
+    if call:
+        call["status"] = p.get("CallStatus")
+        log.info(f"Call status {call['status']}, {p.get('CallDuration', '0')}s")
+        call["done"].set()
+    return Response(status_code=204)

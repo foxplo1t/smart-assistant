@@ -1,0 +1,25 @@
+# Secrets and local configuration (never committed)
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+relay/app/config.php
+relay/build/
+.claude/settings.local.json
+
+# Personal documents and notes
+*.pdf
+ABOUT_ME.md
+
+# Runtime state and logs
+state/
+logs/
+calls.log
+relay/app/data/
+
+# Build output and tooling
+.venv/
+__pycache__/
+*.pyc
+esp32/.pio/

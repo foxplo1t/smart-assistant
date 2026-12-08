@@ -1,0 +1,79 @@
+# Call me when Claude is stuck
+
+This works in the **Claude desktop app** and the CLI. When Claude finishes a turn and you stay away for `IDLE_MINUTES_BEFORE_CALL` minutes (default 5), Twilio phones you. "Away" means you haven't typed in that session and haven't touched the keyboard or mouse. The call reads you Claude's question in a short spoken form and listens to your answer. It reads the answer back for you to confirm, then wakes Claude with it.
+
+## On a call
+| Say | What happens |
+|---|---|
+| your answer | It's read back to you: say **"yes"** to send it, **"no"** to answer again |
+| "repeat" | Hear the question again |
+| "details" | Hear Claude's full message (up to about 1 minute) |
+| "skip" | Leave this one for the keyboard and move on |
+| "stop calling" | No calls for the next hour |
+| "yes" / "no" | Permission prompts. Destructive commands need **"confirm approve"** |
+| "option two", "the second one", or a label | Multiple-choice questions (AskUserQuestion); several picks work too |
+
+**Several sessions are merged into one call.** If another session will need you within `BATCH_SECONDS` (default 60), the call waits for it. A session that comes due while the phone is ringing or you're on the call is added to that call. You hear "I have 2 things for you. First: … Next: …", and each answer goes back to its own session.
+
+## Commands
+In any Claude session: `/callme status | on | off | snooze [minutes] | test | start | stop`.
+
+From a shell:
+```
+.venv/Scripts/python.exe manage.py status
+.venv/Scripts/python.exe manage.py snooze 120
+.venv/Scripts/python.exe check_twilio.py                  # Twilio account / Greece permission check
+.venv/Scripts/python.exe tests/sim_test.py                # full simulated test, no real calls
+./start.sh [PROJECT_DIR]                                  # optional: also open a CLI window running claude
+./stop.sh
+```
+
+## Settings (`.env`)
+| Setting | Default | Meaning |
+|---|---|---|
+| `IDLE_MINUTES_BEFORE_CALL` | 5 | Grace period before calling |
+| `CALL_ONLY_WHEN_AWAY_FROM_PC` | true | Also require no keyboard/mouse input for the grace period |
+| `NO_CALLS_AFTER_PHONE_APP_MINUTES` | 30 | You messaged Claude from another device (e.g. the Claude app on your phone) while this PC was idle: no calls for this long, unless you use the PC again |
+| `QUIET_HOURS` | empty | e.g. `23-08`: never call in those hours |
+| `MAX_CALLS_PER_HOUR` | 8 | Safety cap |
+| `RETRY_MINUTES` | 10 | One retry when you don't pick up |
+| `TTS_VOICE` / `SPEECH_LANGUAGE` | Polly.Matthew-Neural / en-US | Voice and recognition language |
+| `LOCAL_STT` / `LOCAL_STT_IDLE_MINUTES` / `LOCAL_STT_WAIT_SECONDS` | 1 / 15 / 4 | Backup recognition on this PC (below); unload after idle minutes; longest wait |
+| `SUMMARIZER` | claude | `claude -p --model haiku` rewrites Claude's message as a spoken question. `heuristic` doesn't use an LLM |
+
+After changing `.env`, restart the server with `/callme stop`. The next Claude session starts it again, or you can run `/callme start`.
+
+## How it works
+- **`hook.py`** is registered in `~/.claude/settings.json`:
+  - **SessionStart** starts the server and the cloudflared quick tunnel in the background if they aren't running.
+  - **UserPromptSubmit** reports that you typed, which cancels any pending call for that session.
+  - **Stop** (`asyncRewake`, timeout 1 h) waits in the background. When you answer by phone, it exits with code 2, which wakes Claude with your answer.
+  - **PermissionRequest** acts only if you've already been away from the PC for the grace period. It phones you and returns allow or deny, or the AskUserQuestion answers. If you're at the PC, or come back before picking up, the normal dialog shows instead.
+- **`server.py`** (FastAPI, `127.0.0.1:8765`) runs one call at a time.
+  - Every Twilio webhook must carry a valid `X-Twilio-Signature`.
+  - A watchdog restarts the tunnel if it stops answering, and the tunnel is also checked before each call.
+  - Internal endpoints need a per-start random token and refuse anything that came through the tunnel.
+- **`speech.py`** turns Claude's message into 2–3 spoken sentences and interprets what you say (English or Greek: ναι, όχι, επανάλαβε, άκυρο, επιλογή δύο...).
+- **`local_stt.py`**: backup speech recognition on this PC.
+  - The first question of a call also starts `<Start><Stream>`: the provider sends your side of the call (8 kHz mu-law) to `/twilio/stream/<job>/<secret>`. Only the last 90 s are kept, in memory, and dropped when the call ends.
+  - The provider's recognition still answers first. When it heard nothing, gave up (confidence under 0.2), heard something that doesn't fit the question, or it was an answer in your own words, the PC re-reads that reply with Whisper large-v3-turbo (CPU, int8) and uses it if it's clearer.
+  - Speed: Whisper normally reads a padded 30 s window (about 6 s per reply on an i5-14400F). It's fed just the speech instead (Silero voice detection first), which takes 0.4–1 s, plus a cut for the repeats a short window causes. Silence takes 20 ms and never reaches the model.
+  - The model (~1.6 GB, Hugging Face cache) loads while the phone rings and unloads after `LOCAL_STT_IDLE_MINUTES`. If it's missing or slower than `LOCAL_STT_WAIT_SECONDS`, calls carry on with the provider's result.
+- **Logs:** `calls.log` (rotating, phone numbers and secrets masked), plus `logs/` for the server, tunnel and hook.
+
+## Provider: Telnyx (Greek number) or Twilio
+`PROVIDER=telnyx|twilio` in `.env`; everything provider-specific is in `providers.py`.
+- **Telnyx** (Greek +30 local number, $1 setup + $1/month): `telnyx_setup.py` allows calls to Greece on the outbound
+  profile, creates the TeXML app `call-me`, links your Greek number and switches `PROVIDER=telnyx`. Voice
+  `Polly.Arthur-Neural` (British male), speech `deepgram/nova-3`. Webhooks: Ed25519 signature when `TELNYX_PUBLIC_KEY`
+  is set (Portal > Keys & Credentials > Public Key); otherwise per-call 128-bit secret + CallSid pinned on first contact.
+- Tests: `tests/sim_test.py` (Twilio mode) and `tests/sim_telnyx_test.py` (Telnyx mode), no real calls. `tests/sim_local_stt_test.py` streams speech made with the Windows voice and checks that the PC recovers what the phone missed (loads the real model). `tests/speech_test.py`: reply matching in English and Greek.
+
+## Twilio trial notes
+- Calls come from Twilio's shared trial number (`+4915888623971`). A trial account can't buy its own number until it's upgraded. After upgrading, put your number in `TWILIO_FROM_NUMBER`.
+- The trial rejects answering-machine detection, call timeouts and status-callback options. The server falls back automatically and polls the call status instead. Because of this, voicemail counts as an answered call.
+- The trial's first voice request (from `TwilioProxy`) has **no signature header**. It's accepted only if three things match: the per-call 128-bit secret in the URL, the CallSid returned when the call was placed, and your AccountSid. Every other request needs a valid signature.
+- Calls to Greece must be allowed: Console → Voice → Settings → Geo permissions → Greece.
+
+## Undo
+The hooks are in `~/.claude/settings.json`; backups sit next to it as `settings.json.bak-<timestamp>`. The skill is in `~/.claude/skills/callme/`.

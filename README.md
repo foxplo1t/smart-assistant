@@ -1,0 +1,177 @@
+# Smart Assistant
+
+A personal assistant that runs around the clock on a low-power microcontroller. It reads incoming email as it arrives, sorts it with Claude Haiku, drafts replies with Claude Sonnet, keeps a university timetable in sync with official announcements, and wakes its owner up with a spoken briefing on an Amazon Echo. Every action with a side effect waits for a one-tap approval on Discord.
+
+The PC is optional. When it is on, a second component phones the user when a Claude Code session needs an answer and they are away from the keyboard.
+
+| | |
+|---|---|
+| Hardware | ESP32-C6, 16 MB flash, no PSRAM (about 300 KB of usable RAM), about 0.5 W |
+| Firmware | C++17 on the Arduino core, PlatformIO, about 10,000 lines |
+| Relay | PHP 8.3 on shared hosting, behind a Cloudflare Tunnel |
+| PC tools | Python 3 (FastAPI, Telnyx / Twilio, faster-whisper) |
+| AI | Claude Haiku 5.5 for classification, Claude Sonnet 5.5 for writing and extraction |
+| Tests | 750 host-side firmware checks, plus simulated end-to-end suites for the relay, the USB link and telephony |
+
+## What it does
+
+**Email triage**
+- Receives mail by IMAP IDLE push, with no polling and no cost while the inbox is quiet.
+- Filters newsletters, bulk mail and promotions in code, and classifies the rest with Haiku as urgent, needs reply, FYI or noise.
+- Writes reply drafts with Sonnet in the sender's language (Greek or English), using the conversation history and the owner's writing style, and saves them to Gmail Drafts.
+- Sends a draft only after two presses on Discord, and only if the draft in Gmail is unchanged.
+- Posts a digest at 09:00 and 18:00.
+
+**Calendar and university**
+- Reads the iCloud calendar over CalDAV and builds a morning briefing timed to the day's first event.
+- Watches university email, the department website (including timetable PDFs) and the exam schedule, then proposes calendar changes on Discord with Apply, Skip and Undo.
+- Spots appointments and bookings in ordinary email and offers to add them.
+
+**Voice**
+- Detects whether the owner is home by finding their phone on the Wi-Fi.
+- When they are home, between 10:00 and 22:10, the Echo reads urgent emails, new calendar proposals and reminders before events, in Greek or English with neural voices.
+- Wake-up sequence: a 30-second alarm, the spoken briefing, then a music playlist on shuffle.
+
+**Operations**
+- Signed over-the-air firmware updates with automatic rollback.
+- Secrets encrypted at rest with a key held in the chip's eFuse.
+- Crash reports that identify what the board was doing, posted to Discord after a reset.
+- A watchdog that reports when the board goes offline.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Home["Home network"]
+        Board["ESP32-C6<br/>mail board"]
+        Phone["iPhone"]
+        Echo["Echo"]
+        PC["PC (optional)"]
+    end
+    Gmail["Gmail"]
+    Claude["Claude API"]
+    ICloud["iCloud CalDAV"]
+    Dept["Department site"]
+    Relay["PHP relay"]
+    Discord["Discord"]
+    Azure["Azure Speech"]
+    VM["Voice Monkey"]
+
+    Board <-->|IMAP IDLE, SMTP| Gmail
+    Board -->|Haiku / Sonnet| Claude
+    Board <-->|CalDAV| ICloud
+    Board -->|WordPress API| Dept
+    Board <-->|HMAC-signed HTTPS| Relay
+    Board -.->|unicast ARP| Phone
+    PC <-->|USB| Board
+    Relay <--> Discord
+    Relay --> Azure
+    Relay --> VM --> Echo
+```
+
+The board does all the work that needs credentials. The relay exists because the only always-on server available was shared PHP hosting with no long-running processes. It holds no mail access and no Claude key, and the board re-verifies every Discord interaction itself, so a compromised relay cannot act on the user's behalf.
+
+Detailed diagrams of the email pipeline, the Discord press flow, calendar proposals, the wake-up sequence, presence detection and the update process are in [docs/architecture.md](docs/architecture.md).
+
+## Design highlights
+
+Each of these is explained, with the alternatives considered, in [docs/design-decisions.md](docs/design-decisions.md).
+
+- **A microcontroller instead of an always-on PC.** It costs about one euro of electricity a year, has no open ports and no general-purpose OS, and its limited memory forces bounded inputs and one request at a time.
+- **Two models, each sized to its job.** Haiku at low effort sorts mail into a fixed JSON schema; Sonnet runs only where people read the output or the calendar changes. A code prefilter keeps most mail away from both.
+- **Email is untrusted input.** Prompts mark email and web content as data. The models have no tools, and every effect requires a press that the board verifies cryptographically.
+- **Human approval by design.** Drafts are never sent automatically and calendar changes are proposals with Undo. The model advises; the user decides.
+- **Defense against a compromised relay.** Board requests are HMAC-signed with replay protection. Discord interactions are verified on the board with Ed25519. Firmware updates are signed with a key that never leaves the developer's PC.
+- **Testable firmware.** Parsing, recurrence rules, time zones, request building and decision logic are plain C++ compiled and tested on the PC, so the board needs only integration testing.
+- **Practical presence detection.** A sleeping iPhone ignores broadcast ARP, so the board sends ARP requests straight to the phone's MAC address, which the access point holds until the phone wakes.
+
+## Cost
+
+Typical spend is about USD 0.10 per day. A daily cap in firmware, kept in flash, and a separate API workspace with a monthly limit bound it. Before publication, a token-cost review covered prompt caching, batching, input and output bounds, and model choice. It found no change that would lower cost without lowering quality. The full breakdown of every model call is in [docs/cost.md](docs/cost.md).
+
+## Security
+
+The threat model, trust boundaries and known limitations are in [docs/security.md](docs/security.md). In summary:
+
+- Only the board holds mailbox credentials. The relay holds only messaging and speech keys.
+- The board's secrets are sealed with XSalsa20-Poly1305 under a key derived from an eFuse that software cannot read.
+- Every credential is separate and can be revoked independently.
+- No secrets are committed. All configuration comes from a local `.env` file, documented in `.env.example`.
+
+## Repository layout
+
+```
+esp32/                   Board firmware (PlatformIO)
+  src/                   Firmware modules (see docs/architecture.md, section 2)
+  hosttest/              Host-side unit tests for the portable modules
+  tools/                 Test runner and generators for certificates and charset tables
+relay/                   PHP relay for Discord, speech and firmware hosting
+  app/                   Relay logic, kept outside the web root
+  public/                The four public endpoints and the alarm sound
+requirements.txt         Python dependencies for the PC tools
+manage.py                Command-line entry point for the board, the relay and call-me
+esp_link.py              USB provisioning and diagnostics for the board
+relay_link.py            Builds the relay configuration and uploads it over SFTP
+release.py               Signs and publishes firmware updates
+server.py, hook.py       call-me: phone calls for Claude Code sessions
+speech.py, providers.py  call-me: speech handling and telephony providers
+local_stt.py             call-me: local Whisper fallback for speech recognition
+profile_build.py         One-off generation of the owner's writing profile
+timetable.py             Imports the semester timetable into the calendar
+tests/                   Simulated end-to-end tests (no real calls or messages)
+docs/                    Architecture, design decisions, cost, security, development log
+```
+
+## Building and testing
+
+Requirements: Python 3.11 or later, an ESP32-C6 board for the firmware, and the accounts listed in `.env.example` for the features you enable. The relay upload uses the system `sftp` client with an SSH key.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+copy .env.example .env      # then fill in your own values
+```
+
+Run the tests (no hardware, network services or phone calls needed):
+
+```powershell
+.venv\Scripts\python esp32\tools\run_host_tests.py
+.venv\Scripts\python tests\sim_relay_test.py
+.venv\Scripts\python tests\sim_esp_link_test.py
+.venv\Scripts\python tests\sim_test.py
+.venv\Scripts\python tests\sim_telnyx_test.py
+.venv\Scripts\python tests\speech_test.py
+```
+
+Build the firmware:
+
+```powershell
+.venv\Scripts\python -m platformio run -d esp32 -e esp32c6
+```
+
+Provision and operate the board (it must be connected over USB for the first two):
+
+```powershell
+.venv\Scripts\python manage.py esp provision
+.venv\Scripts\python manage.py esp status
+.venv\Scripts\python manage.py relay upload
+.venv\Scripts\python manage.py esp release
+```
+
+Relay setup, including the Discord application and the Cloudflare Tunnel, is described in [relay/README.md](relay/README.md). The call-me component is described in [docs/call-me.md](docs/call-me.md).
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | Components, data flows and sequence diagrams |
+| [docs/design-decisions.md](docs/design-decisions.md) | Each design decision with its reasoning and rejected alternatives |
+| [docs/security.md](docs/security.md) | Assets, trust boundaries, threats and known limitations |
+| [docs/cost.md](docs/cost.md) | Every model call, its bounds, and the cost review |
+| [docs/call-me.md](docs/call-me.md) | The PC phone-call component for Claude Code |
+| [relay/README.md](relay/README.md) | Relay setup and the board-relay protocol |
+| [docs/development-log.md](docs/development-log.md) | The chronological build log |
+
+## Status
+
+The email, calendar, Discord, Echo and update features are in daily use. Outbound phone calls are built and tested in simulation, and are waiting on a phone number being provisioned.

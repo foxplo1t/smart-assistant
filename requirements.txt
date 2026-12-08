@@ -1,0 +1,16 @@
+# PC tools: board management, relay upload, firmware release, call-me
+anthropic>=2.17
+certifi
+fastapi>=0.165
+uvicorn>=0.55
+python-dotenv>=1.2
+pynacl>=1.6
+pyserial>=3.5
+twilio>=9.13
+websockets>=17
+numpy>=2.5
+platformio>=6.2
+
+# Optional: local speech-recognition fallback for calls (local_stt.py)
+faster-whisper>=1.2
+onnxruntime>=1.32
