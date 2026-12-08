@@ -11,6 +11,10 @@ relay/build/
 # Personal documents and notes
 *.pdf
 ABOUT_ME.md
+timetable_*.json
+!timetable.example.json
+# your own wake-up sound (its licence is yours to check)
+relay/public/alarm.mp3
 
 # Runtime state and logs
 state/

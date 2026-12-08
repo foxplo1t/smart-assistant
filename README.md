@@ -107,7 +107,7 @@ esp32/                   Board firmware (PlatformIO)
   tools/                 Test runner and generators for certificates and charset tables
 relay/                   PHP relay for Discord, speech and firmware hosting
   app/                   Relay logic, kept outside the web root
-  public/                The four public endpoints and the alarm sound
+  public/                The four public endpoints (add your own alarm.mp3 here for the wake-up sound)
 requirements.txt         Python dependencies for the PC tools
 manage.py                Command-line entry point for the board, the relay and call-me
 esp_link.py              USB provisioning and diagnostics for the board
@@ -117,7 +117,7 @@ server.py, hook.py       call-me: phone calls for Claude Code sessions
 speech.py, providers.py  call-me: speech handling and telephony providers
 local_stt.py             call-me: local Whisper fallback for speech recognition
 profile_build.py         One-off generation of the owner's writing profile
-timetable.py             Imports the semester timetable into the calendar
+timetable.py             Imports the semester timetable into the calendar (format: timetable.example.json)
 tests/                   Simulated end-to-end tests (no real calls or messages)
 docs/                    Architecture, design decisions, cost, security, development log
 ```
@@ -175,3 +175,15 @@ Relay setup, including the Discord application and the Cloudflare Tunnel, is des
 ## Status
 
 The email, calendar, Discord, Echo and update features are in daily use. Outbound phone calls are built and tested in simulation, and are waiting on a phone number being provisioned.
+
+## Author
+
+Built by **Giannis Intzirtzis**, a computer engineering student at the International Hellenic University, open to internships and jobs in software, AI, hardware and cybersecurity.
+
+- Portfolio: [intzirtzis.com](https://intzirtzis.com)
+- LinkedIn: [giannis-intzirtzis](https://www.linkedin.com/in/giannis-intzirtzis/)
+- Contact: [intzirtzis.com/#contact](https://intzirtzis.com/#contact)
+
+## Licence
+
+© 2026 Giannis Intzirtzis. All rights reserved. The code is published so it can be read and reviewed; copying or reusing it, in whole or in part, needs written permission. See [LICENSE](LICENSE).

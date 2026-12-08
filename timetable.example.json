@@ -1,0 +1,19 @@
+{
+  "_about": "An example semester. Copy it to timetable_2026_winter.json (kept out of git), put in your own classes and dates, then: python manage.py timetable show, then add. Weekly classes have 'day' (0 = Monday); every-other-week ones list their 'dates' instead.",
+  "calendar": "University",
+  "color": "#1E88E5",
+  "id": "example-term",
+  "from": "2027-02-15",
+  "until": "2027-05-28",
+  "no_classes": [["2027-04-24", "2027-05-09"]],
+  "place": "University campus",
+  "classes": [
+    {"title": "Operating Systems (lecture)", "day": 0, "start": "09:00", "end": "12:00", "room": "Room 101"},
+    {"title": "Signals and Systems (lecture)", "day": 1, "start": "10:00", "end": "13:00", "room": "Room 101"},
+    {"title": "Computer Networks (lab)", "dates": ["2027-02-22", "2027-03-08", "2027-03-22"], "start": "14:00", "end": "16:00", "room": "Lab 2"}
+  ],
+  "periods": [
+    {"title": "Spring break (no classes)", "from": "2027-04-24", "to": "2027-05-09"},
+    {"title": "Exam period", "from": "2027-06-07", "to": "2027-06-25"}
+  ]
+}

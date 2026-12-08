@@ -36,9 +36,10 @@ CRON_LINE = "* * * * * php /home/container/relay-app/cron.php >> /home/container
 # local file -> path on the hosting (relative to /home/container)
 CODE_FILES = [("relay/public/send.php", "www/relay/send.php"), ("relay/public/discord.php", "www/relay/discord.php"),
               ("relay/public/poll.php", "www/relay/poll.php"), ("relay/public/say.php", "www/relay/say.php"),
-              ("relay/public/alarm.mp3", "www/relay/alarm.mp3"),
               ("relay/app/lib.php", "relay-app/lib.php"),
               ("relay/app/cron.php", "relay-app/cron.php")]
+# uploaded only when present: your own wake-up sound (not in the repo; any MP3 at 48 kbit/s mono 24 kHz)
+OPTIONAL_FILES = [("relay/public/alarm.mp3", "www/relay/alarm.mp3")]
 FIELDS = [  # config.php key, .env name, pattern
     ("bot_token", "DISCORD_BOT_TOKEN", r"[A-Za-z0-9._\-]{50,100}"),
     ("discord_public_key", "DISCORD_PUBLIC_KEY", r"[0-9a-f]{64}"),
@@ -171,6 +172,7 @@ def cmd_upload():
     for local, _ in CODE_FILES:
         if not (config.BASE / local).exists():
             sys.exit(f"Missing {local}")
+    files = CODE_FILES + [f for f in OPTIONAL_FILES if (config.BASE / f[0]).exists()]
     text = config_php()  # checks .env before anything is sent
     tmp = Path(tempfile.mkdtemp(prefix="relay-"))
     try:
@@ -184,14 +186,14 @@ def cmd_upload():
             cron_text = cron_text.rstrip("\n") + ("\n" if cron_text.strip() else "") + CRON_LINE + "\n"
             crontab.write_text(cron_text, encoding="utf-8", newline="\n")
         batch = ["-mkdir www/relay", "-mkdir relay-app"]
-        batch += [f"put {q(config.BASE / local)} {remote}" for local, remote in CODE_FILES]
+        batch += [f"put {q(config.BASE / local)} {remote}" for local, remote in files]
         batch += [f"put {q(cfg)} relay-app/config.php", "-chmod 600 relay-app/config.php"]
         if add_cron:
             batch.append(f"put {q(crontab)} crontab")
         sftp("\n".join(batch) + "\n", user)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)  # the secrets never stay on disk here
-    for _, remote in CODE_FILES:
+    for _, remote in files:
         out(f"  uploaded {remote}")
     out("  uploaded relay-app/config.php (secrets; built in a temp folder, already deleted)")
     out("  added the relay line to crontab: restart the server once so cron picks it up" if add_cron

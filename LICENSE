@@ -1,0 +1,16 @@
+Copyright (c) 2026 Giannis Intzirtzis. All rights reserved.
+
+This repository (the firmware, the relay, the PC tools, the tests and the
+documentation) is the work of Giannis Intzirtzis. It is published so that it can
+be read and reviewed.
+
+No licence is granted. You may read this code, but you may not copy, modify,
+redistribute, deploy or reuse any part of it, in whole or in part, without prior
+written permission.
+
+To ask for permission, use the contact page: https://intzirtzis.com/#contact
+
+Third-party parts keep their own licences: the root certificates in
+esp32/src/certs.h are published by their certificate authorities, and the
+libraries listed in esp32/platformio.ini and requirements.txt are installed
+separately under their own licences.

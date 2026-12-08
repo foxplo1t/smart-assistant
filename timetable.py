@@ -7,7 +7,8 @@
   python manage.py timetable remove [FILE]   delete the events this tool added (only those; the
                                              calendar itself and anything you added by hand stay)
 
-FILE defaults to timetable_2026_winter.json: the weekly classes (day 0 = Monday), the weeks
+FILE defaults to timetable_2026_winter.json (your own, kept out of git), or to
+timetable.example.json when that's missing: the weekly classes (day 0 = Monday), the weeks
 without classes, and the term dates (all-day). Uses ICLOUD_EMAIL and ICLOUD_APP_PASSWORD
 from .env (the same app-specific password the board uses), over CalDAV. Passwords are
 never printed. The board reads the new calendar on its next calendar check.
@@ -27,6 +28,8 @@ import config
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_FILE = ROOT / "timetable_2026_winter.json"
+if not DEFAULT_FILE.exists():
+    DEFAULT_FILE = ROOT / "timetable.example.json"
 ICLOUD = "https://caldav.icloud.com"
 NS = {"d": "DAV:", "c": "urn:ietf:params:xml:ns:caldav", "a": "http://apple.com/ns/ical/"}
 DAYS = ["Δευτέρα", "Τρίτη", "Τετάρτη", "Πέμπτη", "Παρασκευή", "Σάββατο", "Κυριακή"]
