@@ -329,7 +329,55 @@ def scenario_security():
     t.join(5)
 
 
+ALERT_PORT = 8798
+fake_relay = {"alerts": [], "polls": 0}
+
+
+def start_fake_relay():
+    """The relay's pc.php, as the PC's call server sees it: alerts the board left there."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            ok = self.path == "/relay/pc.php" and len(self.headers.get("X-Board-Sig", "")) == 64
+            fake_relay["polls"] += ok
+            body = json.dumps({"ok": True, "alerts": fake_relay["alerts"]} if ok else {"error": "no"}).encode()
+            self.send_response(200 if ok else 401)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", ALERT_PORT), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+
+def scenario_home_alert():
+    print("\n-- home alert from the board: a short call, said twice --")
+    alert = {"id": "a1", "made": int(time.time()), "text": "A watched phone has just joined your Wi-Fi."}
+    fake_relay["alerts"] = [alert]
+    call = wait_call(timeout=10)
+    check("the PC phones about the board's alert", call and call["jobs"][0].get("kind") == "alert", call)
+    fake_relay["alerts"] = [alert]  # still listed on the next poll: not phoned twice
+    _, xml = answer_call(call)
+    check("the alert is said twice, then the call ends",
+          xml.count("A watched phone has just joined your Wi-Fi.") == 2 and "<Hangup" in xml and "<Gather" not in xml, xml)
+    end_call(call)
+    time.sleep(1.5)
+    check("the same alert isn't phoned again", no_call_now())
+    fake_relay["alerts"] = [dict(alert, id="old", made=int(time.time()) - 900)]
+    time.sleep(1.5)
+    check("an alert older than 10 minutes isn't phoned", no_call_now())
+    fake_relay["alerts"] = []
+    check("it checks the relay with a signed request", fake_relay["polls"] >= 3, fake_relay["polls"])
+
+
 def main():
+    start_fake_relay()
     state = Path(tempfile.mkdtemp(prefix="callme-sim-"))
     (state / "public_url").write_text(PUBLIC)
     (state / "local_token").write_text(LOCAL)
@@ -338,7 +386,9 @@ def main():
                CALLME_OVERRIDE_IDLE_MINUTES_BEFORE_CALL="0.01", CALLME_OVERRIDE_RETRY_MINUTES="0.01",
                CALLME_OVERRIDE_CALL_ONLY_WHEN_AWAY_FROM_PC="false", CALLME_OVERRIDE_SUMMARIZER="heuristic",
                CALLME_OVERRIDE_MAX_CALLS_PER_HOUR="50", CALLME_OVERRIDE_BATCH_SECONDS="5", CALLME_OVERRIDE_QUIET_HOURS="none",
-               CALLME_OVERRIDE_TWILIO_ACCOUNT_SID=ACCT, CALLME_OVERRIDE_TWILIO_AUTH_TOKEN=TOKEN_TW)
+               CALLME_OVERRIDE_TWILIO_ACCOUNT_SID=ACCT, CALLME_OVERRIDE_TWILIO_AUTH_TOKEN=TOKEN_TW,
+               CALLME_ALERT_TEST="1", CALLME_OVERRIDE_RELAY_URL=f"http://127.0.0.1:{ALERT_PORT}/relay",
+               CALLME_OVERRIDE_RELAY_BOARD_SECRET="sim-secret", CALLME_OVERRIDE_ALERT_POLL_SECONDS="0.5")
     srv = subprocess.Popen([sys.executable, "-m", "uvicorn", "server:app", "--port", str(PORT), "--log-level",
                             "warning"], cwd=BASE, env=env)
     try:
@@ -357,6 +407,7 @@ def main():
         scenario_ask()
         scenario_no_answer_retry()
         scenario_security()
+        scenario_home_alert()
         scenario_snooze()  # last: leaves the sim server snoozed
     finally:
         srv.terminate()

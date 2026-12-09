@@ -11,7 +11,7 @@ The PC is optional. When it is on, a second component phones the user when a Cla
 | Relay | PHP 8.3 on shared hosting, behind a Cloudflare Tunnel |
 | PC tools | Python 3 (FastAPI, Telnyx / Twilio, faster-whisper) |
 | AI | Claude Haiku 5.5 for classification, Claude Sonnet 5.5 for writing and extraction |
-| Tests | 794 host-side firmware checks, plus simulated end-to-end suites for the relay, the USB link and telephony |
+| Tests | 832 host-side firmware checks, plus simulated end-to-end suites for the relay, the USB link and telephony |
 
 ## What it does
 
@@ -32,6 +32,9 @@ The PC is optional. When it is on, a second component phones the user when a Cla
 - Detects whether the owner is home by finding their phone on the Wi-Fi.
 - When they are home, between 10:00 and 22:10, the Echo reads urgent emails, new calendar proposals and reminders before events, in Greek or English with neural voices.
 - Wake-up sequence: a 30-second alarm, the spoken briefing, then a music playlist on shuffle.
+
+**Home security**
+- Wi-Fi watch: alerts on Discord when a device it doesn't know joins the home Wi-Fi, with its name and whether it looks like a Samsung Galaxy. One press marks a device as known or watches it; a watched device alerts every time it arrives, and the PC phones the owner if it is on, and it alerts again when it leaves. Nothing is said on the Echo.
 
 **Operations**
 - Signed over-the-air firmware updates with automatic rollback.
@@ -108,7 +111,7 @@ esp32/                   Board firmware (PlatformIO)
   tools/                 Test runner and generators for certificates and charset tables
 relay/                   PHP relay for Discord, speech and firmware hosting
   app/                   Relay logic, kept outside the web root
-  public/                The four public endpoints (add your own alarm.mp3 here for the wake-up sound)
+  public/                The six public endpoints (add your own alarm.mp3 here for the wake-up sound)
 requirements.txt         Python dependencies for the PC tools
 manage.py                Command-line entry point for the board, the relay and call-me
 esp_link.py              USB provisioning and diagnostics for the board

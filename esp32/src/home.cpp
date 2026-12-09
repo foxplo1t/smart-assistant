@@ -61,7 +61,7 @@ bool enabled() {
   return macSetting(mac);
 }
 
-static void arpAsk(uint32_t ip) {
+void arpAsk(uint32_t ip) {
   ip4_addr_t a;
   a.addr = ip;
   LOCK_TCPIP_CORE();
@@ -74,7 +74,7 @@ static void arpAsk(uint32_t ip) {
 // A sleeping iPhone ignores broadcast ARP, but the router holds a frame addressed to it
 // until it wakes, and it answers that one (Windows checks its neighbours this way too).
 // The reply is for us, so lwIP adds it to the table.
-static void arpAskDirect(uint32_t ip, const uint8_t mac[6]) {
+void arpAskDirect(uint32_t ip, const uint8_t mac[6]) {
   LOCK_TCPIP_CORE();
   struct netif* n = netif_default;
   if (n && netif_is_up(n) && n->linkoutput) {
@@ -101,7 +101,7 @@ static void arpAskDirect(uint32_t ip, const uint8_t mac[6]) {
 }
 
 // The phone's address if the ARP table holds its hardware address (0 if not).
-static uint32_t inTable(const uint8_t mac[6]) {
+uint32_t inTable(const uint8_t mac[6]) {
   uint32_t found = 0;
   LOCK_TCPIP_CORE();
   for (size_t i = 0; i < ARP_TABLE_SIZE; i++) {
@@ -115,6 +115,17 @@ static uint32_t inTable(const uint8_t mac[6]) {
   }
   UNLOCK_TCPIP_CORE();
   return found;
+}
+
+void tableEntries(std::vector<std::pair<uint32_t, std::string>>& out) {
+  LOCK_TCPIP_CORE();
+  for (size_t i = 0; i < ARP_TABLE_SIZE; i++) {
+    ip4_addr_t* ip = nullptr;
+    struct netif* n = nullptr;
+    struct eth_addr* eth = nullptr;
+    if (etharp_get_entry(i, &ip, &n, &eth) && eth && ip) out.push_back({ip->addr, std::string((const char*)eth->addr, 6)});
+  }
+  UNLOCK_TCPIP_CORE();
 }
 
 static IPAddress toIp(uint32_t netOrder) {

@@ -20,11 +20,12 @@ static const char* KEYS[] = {"wifi_ssid", "wifi_pass", "imap_user", "imap_pass"}
 // times ("08:00,60,06:30" or "off"). wx: "latitude,longitude" for the weather. phone_mac: your
 // phone's Wi-Fi address (home.h). echo: the hours the Echo may speak, "10:00-22:10" (echo.h).
 // imap_user2/imap_pass2, imap_user3/imap_pass3: up to two more Gmail accounts (accounts.h).
+// watch: Wi-Fi addresses to watch, comma-separated (guard.h).
 static const char* OPTIONAL_KEYS[] = {"api_key",  "vip",         "relay_url",  "relay_secret", "muted",
                                       "paused",   "style",       "ai_cap",     "discord_pk",   "discord_app",
                                       "owner_id", "cal_user",    "cal_pass",   "brief",        "wx",
                                       "exams",    "phone_mac",   "echo",       "imap_user2",   "imap_pass2",
-                                      "imap_user3", "imap_pass3"};
+                                      "imap_user3", "imap_pass3", "watch"};
 
 bool isSettingKey(const char* key) {
   for (const char* k : KEYS)

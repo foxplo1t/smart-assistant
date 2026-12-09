@@ -100,7 +100,9 @@ OPTIONAL = [(u, ue) for u, _, ue, _ in EXTRA_ACCOUNTS] + [(p, pe) for _, p, _, p
             ("discord_pk", "DISCORD_PUBLIC_KEY"), ("discord_app", "DISCORD_APP_ID"), ("owner_id", "DISCORD_USER_ID"),
             ("cal_user", "ICLOUD_EMAIL"), ("cal_pass", "ICLOUD_APP_PASSWORD"),
             # Home detection: the phone's Wi-Fi address on the home network (not a secret).
-            ("phone_mac", "PHONE_WIFI_MAC")]
+            ("phone_mac", "PHONE_WIFI_MAC"),
+            # Wi-Fi watch (esp32/src/guard.h): addresses to alert about every time they join.
+            ("watch", "WATCH_WIFI_MACS")]
 # Built from several .env values by `provision` (briefing_setting, weather_setting).
 DERIVED = ("brief", "wx", "echo")
 HIDDEN = ("wifi_pass", "imap_pass", "imap_pass2", "imap_pass3", "api_key", "relay_secret", "cal_pass")
@@ -361,6 +363,14 @@ def cmd_provision(board, wait=60):
         if not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
             sys.exit("PHONE_WIFI_MAC should look like 02:1a:2b:3c:4d:5e (iPhone: Settings > Wi-Fi > (i) > Wi-Fi Address).")
         values["phone_mac"] = mac
+    if values.get("watch"):
+        macs = [m.strip().lower().replace("-", ":") for m in re.split(r"[,;\s]+", values["watch"]) if m.strip()]
+        bad = [m for m in macs if not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", m)]
+        if bad:
+            sys.exit("WATCH_WIFI_MACS should be Wi-Fi addresses like 9a:11:22:33:44:55, separated by commas.")
+        if len(macs) > 8:
+            sys.exit("WATCH_WIFI_MACS: at most 8 addresses.")
+        values["watch"] = ",".join(dict.fromkeys(macs))
     if (config.env("VOICEMONKEY_TOKEN") or "").strip():  # the Echo speaks through the relay (say.php)
         hours = (config.env("ECHO_HOURS") or "10:00-22:10").strip()
         if not re.fullmatch(r"\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}", hours):
@@ -382,12 +392,14 @@ def cmd_provision(board, wait=60):
         b64 = base64.b64encode(values[key].encode("utf-8")).decode("ascii")
         ev = board.request(f"SET {key} {b64}", {"ok"})
         if not ev or ev.get("evt") != "ok":
+            if key in ("watch",) and (ev or {}).get("msg") == "unknown setting":
+                sys.exit("This firmware has no Wi-Fi watch yet. Update it first: python manage.py esp release")
             if key.startswith("imap_") and (ev or {}).get("msg") == "unknown setting":
                 sys.exit("This firmware has no extra Gmail accounts yet. Update it first: python manage.py esp release")
             sys.exit(f"Saving {key} failed: {(ev or {}).get('msg', 'no answer')}")
         if key in ("imap_user", "imap_user2", "imap_user3", "cal_user"):
             shown = mask_email(values[key])
-        elif key in ("brief", "wx", "echo", "phone_mac"):
+        elif key in ("brief", "wx", "echo", "phone_mac", "watch"):
             shown = values[key]
         elif key == "style":
             shown = f"({len(values[key])} characters)"
@@ -516,6 +528,21 @@ def cmd_status(board):
         if h.get("seen_min") is not None and st != "off":
             line += f", last seen {h['seen_min']} min ago" + (f" at {h['ip']}" if h.get("ip") else "")
         out(f"Home      {line}")
+    if isinstance(ev.get("guard"), dict):
+        g = ev["guard"]
+        st = g.get("state")
+        if st == "learning":
+            line = (f"on; first day, sweeping for the usual devices ({g.get('learn_h', '?')} h left), "
+                    f"{g.get('known', 0)} known so far")
+        elif st == "on":
+            line = f"on: alerts about unknown devices; {g.get('known', 0)} known"
+        else:
+            line = "starting (waits for Wi-Fi and the time)"
+        line += f", {g.get('watched', 0)} watched"
+        if g.get("here"):
+            line += f", {g['here']} of them here now"
+        line += f"; {g.get('heard', 0)} join(s) heard since start"
+        out(f"Watch     {line}")
     if isinstance(ev.get("echo"), dict):
         e = ev["echo"]
         if not e.get("on"):
@@ -646,6 +673,13 @@ def describe(ev):
         return f"checked Gmail {ev.get('acct')} ({ev.get('user')})"
     if kind == "wifi":
         return "Wi-Fi connected"
+    if kind == "guard" and "census" in ev:
+        return f"Wi-Fi watch: network sweep, {ev.get('known')} known device(s)"
+    if kind == "guard":
+        who = ev.get("name") or "(no name)"
+        did = {"unknown": "UNKNOWN, alert sent", "watched": "WATCHED, alert sent",
+               "ignore": "known"}.get(ev.get("did"), ev.get("did"))
+        return f"Wi-Fi join: {who} {ev.get('mac')} -> {did}"
     if kind == "error":
         return f"problem ({ev.get('where')}): {ev.get('msg')}"
     if kind == "log":

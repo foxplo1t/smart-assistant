@@ -10,6 +10,7 @@ import base64
 import collections
 import hmac
 import json
+import os
 import secrets
 import subprocess
 import sys
@@ -28,6 +29,7 @@ import config
 import local_stt
 import phrases as P
 import providers
+import relay_link
 import speech
 
 log = config.get_logger()
@@ -52,7 +54,7 @@ def where(job):
 
 
 def user_acted(job):
-    if job["kind"] == "test":
+    if job["kind"] in ("test", "alert"):
         return False
     return job["future"].done() or typed_at.get(job["session_id"], 0) > job["t0"]
 
@@ -317,6 +319,18 @@ async def worker():
         batch = [await queue.get()]
         while not queue.empty():  # bundle everything already due into one call
             batch.append(queue.get_nowait())
+        # A home alert is its own short call, first; questions for Claude follow in another.
+        for alert in [j for j in batch if j["kind"] == "alert"]:
+            try:
+                await run_call([alert])
+            except Exception as e:
+                log.exception(f"Alert call crashed: {e}")
+                finish(alert, f"error: {e}")
+            finally:
+                state["call"] = None
+        batch = [j for j in batch if j["kind"] != "alert"]
+        if not batch:
+            continue
         # Another session about to be due? Wait for it (up to BATCH_SECONDS) so you get one call.
         deadline = time.time() + config.BATCH_SECONDS
         if batch[0]["kind"] != "test" and due_soon(config.BATCH_SECONDS):
@@ -343,7 +357,7 @@ async def place_call(first):
 
 
 async def run_call(batch):
-    batch = [j for j in batch if j["kind"] == "test" or not user_acted(j)
+    batch = [j for j in batch if j["kind"] in ("test", "alert") or not user_acted(j)
              or finish(j, "skipped: you already responded")]
     if not batch:
         return
@@ -451,12 +465,55 @@ async def hear_locally(job):
         return None
 
 
+# =============================== home alerts (the board's Wi-Fi watch) ===============================
+ALERT_POLL_S = float(config.env("ALERT_POLL_SECONDS", "15"))
+seen_alerts = collections.deque(maxlen=50)
+
+
+def alert_job(text):
+    """A short call that says a home alert from the board (relay call.php -> pc.php)."""
+    return new_job({"cwd": "home board"}, "alert", intro="", question=f"{P.ALERT_INTRO} {text}")
+
+
+async def alert_poller():
+    """While this server runs, collect the board's alerts from the relay and phone about them.
+    The relay places no calls itself: when the PC is off, the alert stays a Discord message."""
+    if config.DRY_RUN and os.getenv("CALLME_ALERT_TEST") != "1":
+        return  # simulations never touch the real relay
+    secret = relay_link.board_secret()
+    if not secret or not config.ALERT_CALLS:
+        log.info("Home alerts: off (no RELAY_BOARD_SECRET, or ALERT_CALLS=false)")
+        return
+    url = config.env("RELAY_URL") or relay_link.DEFAULT_URL
+    last_error = 0.0
+    while True:
+        try:
+            status, j = await asyncio.to_thread(relay_link.post, url, "pc", secret, {"probe": True}, 20)
+            if status != 200 or not isinstance(j, dict):
+                raise RuntimeError(f"HTTP {status}")
+            for a in j.get("alerts") or []:
+                aid, text = str(a.get("id") or ""), str(a.get("text") or "").strip()
+                if not text or aid in seen_alerts or time.time() - float(a.get("made") or 0) > 600:
+                    continue
+                seen_alerts.append(aid)
+                if config.DISABLED_FILE.exists():  # calls turned off: honoured; snooze and quiet hours aren't
+                    log.info("Home alert not phoned: calls are turned off")
+                    continue
+                log.info("Home alert from the board: phoning you")
+                await queue.put(alert_job(text))
+        except Exception as e:
+            if time.time() - last_error > 600:
+                log.warning(f"Home alerts: can't reach the relay ({e}); retrying")
+                last_error = time.time()
+        await asyncio.sleep(ALERT_POLL_S)
+
+
 # =============================== app ===============================
 @asynccontextmanager
 async def lifespan(app):
     global queue
     queue = asyncio.Queue()
-    tasks = [asyncio.create_task(worker()), asyncio.create_task(stt_janitor())]
+    tasks = [asyncio.create_task(worker()), asyncio.create_task(stt_janitor()), asyncio.create_task(alert_poller())]
     if not config.DRY_RUN:
         tasks.append(asyncio.create_task(watchdog()))
     log.info(f"Server up on port {config.PORT} via {PROV.name}{' (DRY RUN)' if config.DRY_RUN else ''}")
@@ -673,6 +730,10 @@ async def voice(request: Request, jid: str):
         return twiml(vr)
     call["answered"] = True
     log.info(f"You answered the call ({len(call['jobs'])} item(s))")
+    if job["kind"] == "alert":  # a home alert: said twice, nothing to answer
+        finish(job, "alert said")
+        call["ended"] = True
+        return hangup(f"{job['question']} {P.AGAIN_SAID} {job['question']}")
     if job["kind"] == "test":
         return ask(job, f"{P.greeting()} {job['intro']} {job['question']}")
     pending = [j for j in call["jobs"] if not j.get("final")]

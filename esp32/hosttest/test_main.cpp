@@ -1,6 +1,7 @@
 // PC-side tests for the board's parsing code (mime.cpp, imap_parse.cpp).
 // Run: python esp32/tools/run_host_tests.py
 #include <stdio.h>
+#include <string.h>
 
 #include <string>
 #include <vector>
@@ -9,6 +10,7 @@
 #include "../src/body.h"
 #include "../src/cal.h"
 #include "../src/drafts.h"
+#include "../src/guard.h"
 #include "../src/echo.h"
 #include "../src/health.h"
 #include "../src/home.h"
@@ -1867,6 +1869,94 @@ static void testEcho() {
 }
 
 // More than one Gmail account: the numbers emails are known by, and which account to check.
+// A DHCP request as a phone sends it when it joins: BOOTP header, cookie, then options.
+static std::vector<uint8_t> dhcpPacket(const uint8_t mac[6], const std::vector<uint8_t>& opts) {
+  std::vector<uint8_t> p(240, 0);
+  p[0] = 1; p[1] = 1; p[2] = 6;
+  for (int i = 0; i < 6; i++) p[28 + i] = mac[i];
+  p[236] = 99; p[237] = 130; p[238] = 83; p[239] = 99;
+  p.insert(p.end(), opts.begin(), opts.end());
+  return p;
+}
+
+static void testGuard() {
+  const uint8_t mac[6] = {0x9a, 0x11, 0x22, 0x33, 0x44, 0x55};
+  std::vector<uint8_t> opts = {53, 1, 3,                                  // REQUEST
+                               50, 4, 192, 168, 1, 77,                    // wants 192.168.1.77
+                               12, 16, 'G', 'a', 'l', 'a', 'x', 'y', '-', 'S', '2', '4', '-', 'U', 'l', 't', 'r', 'a',
+                               60, 15, 'a', 'n', 'd', 'r', 'o', 'i', 'd', '-', 'd', 'h', 'c', 'p', '-', '1', '4',
+                               0, 0,                                      // padding
+                               255};
+  std::vector<uint8_t> p = dhcpPacket(mac, opts);
+  guard::Join j;
+  CHECK(guard::parseDhcp(p.data(), p.size(), j));
+  CHECK(j.type == 3);
+  CHECK_EQ(j.name, "Galaxy-S24-Ultra");
+  CHECK_EQ(j.vendor, "android-dhcp-14");
+  const uint8_t* ip = (const uint8_t*)&j.wantIp;
+  CHECK(ip[0] == 192 && ip[1] == 168 && ip[2] == 1 && ip[3] == 77);
+  CHECK_EQ(guard::macText(j.mac), "9a:11:22:33:44:55");
+  CHECK(guard::privateMac(j.mac));
+  CHECK(guard::looksSamsung(j.name, j.vendor));
+  CHECK_EQ(guard::kindOf(j.name, j.vendor), "a Samsung Galaxy (by its name)");
+  CHECK_EQ(guard::kindOf("", "android-dhcp-13"), "an Android phone or tablet");
+  CHECK_EQ(guard::kindOf("SM-S928B", ""), "a Samsung Galaxy (by its name)");
+  CHECK_EQ(guard::kindOf("Johns-iPhone", ""), "an iPhone (by its name)");
+  CHECK_EQ(guard::kindOf("DESKTOP-1", "MSFT 5.0"), "a Windows PC");
+  CHECK_EQ(guard::kindOf("", ""), "");
+  CHECK(!guard::looksSamsung("Pixel-8", "android-dhcp-14"));
+
+  // Not DHCP, cut short, or lying about an option's length: refused.
+  CHECK(!guard::parseDhcp(p.data(), 239, j));
+  std::vector<uint8_t> reply = p;
+  reply[0] = 2;  // a server's reply
+  CHECK(!guard::parseDhcp(reply.data(), reply.size(), j));
+  std::vector<uint8_t> noCookie = p;
+  noCookie[236] = 0;
+  CHECK(!guard::parseDhcp(noCookie.data(), noCookie.size(), j));
+  std::vector<uint8_t> bootp = dhcpPacket(mac, {255});
+  CHECK(!guard::parseDhcp(bootp.data(), bootp.size(), j));  // no message type
+  std::vector<uint8_t> overrun = dhcpPacket(mac, {53, 1, 1, 12, 50, 'x'});
+  CHECK(!guard::parseDhcp(overrun.data(), overrun.size(), j));
+  const uint8_t zero[6] = {0};
+  std::vector<uint8_t> noMac = dhcpPacket(zero, {53, 1, 1, 255});
+  CHECK(!guard::parseDhcp(noMac.data(), noMac.size(), j));
+  // Names: control characters dropped, at most 40 characters.
+  std::vector<uint8_t> o2 = {53, 1, 1, 12, 5, 'A', 0x07, 'B', ' ', ' ', 255};
+  std::vector<uint8_t> p2 = dhcpPacket(mac, o2);
+  CHECK(guard::parseDhcp(p2.data(), p2.size(), j) && j.name == "AB" && j.type == 1 && j.wantIp == 0);
+
+  uint8_t m[6];
+  CHECK(guard::macFromKey("9a1122334455", m) && memcmp(m, mac, 6) == 0);
+  CHECK_EQ(guard::macKey(mac), "9a1122334455");
+  CHECK(!guard::macFromKey("9a11223344", m) && !guard::macFromKey("zz1122334455", m) &&
+        !guard::macFromKey("000000000000", m));
+
+  guard::MacList l(2);
+  const uint8_t a[6] = {1, 2, 3, 4, 5, 6}, b[6] = {2, 2, 3, 4, 5, 6}, c[6] = {3, 2, 3, 4, 5, 6};
+  CHECK(l.add(a) && !l.add(a) && l.add(b) && l.size() == 2);
+  CHECK(l.add(c) && l.size() == 2 && !l.has(a) && l.has(b) && l.has(c));  // full: the oldest goes
+  CHECK(l.remove(b) && !l.remove(b) && l.size() == 1);
+  guard::MacList copy(2);
+  copy.load(l.bytes() + "xyz");  // a stray tail is ignored
+  CHECK(copy.size() == 1 && copy.has(c));
+  guard::MacList t(8);
+  t.loadText("9A-11-22-33-44-55, 01:02:03:04:05:06;bad, 000000000000");
+  CHECK(t.size() == 2 && t.has(mac) && t.has(a));
+
+  // The decision.
+  using guard::decide;
+  const long long N = 1800000000LL;
+  CHECK(decide(true, false, N, 0, 0) == guard::IGNORE);
+  CHECK(decide(false, false, N, 0, 0) == guard::ALERT_UNKNOWN);
+  CHECK(decide(false, false, N, 0, N - 60) == guard::IGNORE);  // just alerted
+  CHECK(decide(false, false, N, 0, N - guard::REALERT_S) == guard::ALERT_UNKNOWN);  // again after 30 min
+  CHECK(decide(false, true, N, N - 60, N - 3600) == guard::IGNORE);  // still here since its alert
+  CHECK(decide(false, true, N, 0, N - 3600) == guard::ALERT_WATCHED);  // it had left: back again
+  CHECK(decide(false, true, N, N - guard::GONE_AFTER_S, N - 7200) == guard::ALERT_WATCHED);
+  CHECK(decide(true, true, N, 0, 0) == guard::ALERT_WATCHED);  // watched beats known
+}
+
 static void testAccounts() {
   // The main account's numbers stay plain UIDs, so buttons already on Discord keep working.
   CHECK(accounts::ref(0, 4521) == 4521u);
@@ -1908,6 +1998,7 @@ static void testAccounts() {
 
 int main() {
   testAccounts();
+  testGuard();
   testEcho();
   testNews();
   testSchool();

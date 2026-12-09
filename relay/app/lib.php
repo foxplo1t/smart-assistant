@@ -106,6 +106,8 @@ function default_state(): array
         'interactions' => [],     // Discord interaction ids already handled => at
         'avatars' => [],          // sha256(sender address) => [url, at]: picture lookups, kept a week
         'commands_version' => 0,
+        'alerts' => [],           // alerts waiting for the PC to phone about (call.php -> pc.php)
+        'pc_seen' => 0,           // last time the PC's call server collected them
     ];
 }
 
@@ -961,4 +963,55 @@ function handle_say(string $publicDir): never
         $out['music_after'] = $seconds + 4;  // the board fires the music once this has played
     }
     reply(200, $out);
+}
+
+// ---- call.php / pc.php: a phone call from the PC for an alert that can't wait --------
+
+const ALERT_MAX_AGE = 600;   // seconds: an alert older than this isn't phoned about any more
+const PC_FRESH = 90;         // the PC's call server counts as on if it checked in this recently
+
+/**
+ * call.php (board): {"made": unix time, "text": "what to say"}. The relay places no call and
+ * holds no telephony key: it keeps the alert for the PC's call server, which collects it
+ * (pc.php) and phones the owner. ok = the PC is on to make the call.
+ */
+function handle_call(): never
+{
+    $d = board_request('call');
+    $now = time();
+    $made = (int)($d['made'] ?? 0);
+    if ($now - $made > ALERT_MAX_AGE) {
+        reply(200, ['ok' => false, 'error' => 'too old to call about now']);
+    }
+    $text = cut(one_line((string)($d['text'] ?? '')), 300);
+    if (trim($text) === '') {
+        reply(200, ['ok' => false, 'error' => 'nothing to say']);
+    }
+    $pcSeen = with_state(function (array &$s) use ($now, $made, $text) {
+        $s['alerts'] = array_values(array_filter($s['alerts'] ?? [], fn($a) => $now - (int)$a['made'] < ALERT_MAX_AGE));
+        if (count($s['alerts']) >= 5) {
+            array_shift($s['alerts']);
+        }
+        $s['alerts'][] = ['id' => bin2hex(random_bytes(8)), 'made' => $made, 'text' => $text];
+        return (int)($s['pc_seen'] ?? 0);
+    });
+    if ($now - $pcSeen >= PC_FRESH) {
+        reply(200, ['ok' => false, 'queued' => true,
+                    'error' => 'the PC is off (its call server isn\'t running), so no phone call; it calls if it starts within 10 minutes']);
+    }
+    reply(200, ['ok' => true, 'queued' => true]);
+}
+
+/** pc.php (the PC's call server, signed with the same secret, "probe": true): collect the waiting alerts. */
+function handle_pc(): never
+{
+    board_request('pc');
+    $now = time();
+    $alerts = with_state(function (array &$s) use ($now) {
+        $s['pc_seen'] = $now;
+        $out = array_values(array_filter($s['alerts'] ?? [], fn($a) => $now - (int)$a['made'] < ALERT_MAX_AGE));
+        $s['alerts'] = [];
+        return $out;
+    });
+    reply(200, ['ok' => true, 'alerts' => $alerts]);
 }

@@ -13,6 +13,7 @@
 #include "briefing.h"
 #include "echo.h"
 #include "health.h"
+#include "guard.h"
 #include "home.h"
 #include "news.h"
 #include "school.h"
@@ -92,6 +93,7 @@ static std::string statusJson() {
   s += school::statusFields();
   s += news::statusFields();
   s += home::statusFields();
+  s += guard::statusFields();
   s += echo::statusFields();
   s += ",\"heap\":" + std::to_string(ESP.getFreeHeap());
   s += health::statusFields();
@@ -167,6 +169,7 @@ void setup() {
   mail::begin();
   relay::begin();  // waits by itself for Wi-Fi, the time and the relay settings
   home::begin();   // looks for your phone on the Wi-Fi (setting phone_mac)
+  guard::begin();  // Wi-Fi watch: alerts about unknown and watched devices joining
   ota::begin();
   delay(500);
   bootNo = store::countBoot();

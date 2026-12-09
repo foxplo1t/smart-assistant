@@ -21,6 +21,7 @@
 #include "console.h"
 #include "crash.h"
 #include "echo.h"
+#include "guard.h"
 #include "json_lite.h"
 #include "mail.h"
 #include "mime.h"
@@ -197,6 +198,23 @@ static int sendFront() {
     o = outbox.front();
   }
   std::string reply;
+  if (strcmp(o.endpoint, "call") == 0) {
+    // A phone call: one try (a retry later could ring long after the moment), never blocks the queue.
+    bool late = (int32_t)(millis() - o.until) > 0;
+    int code = late ? 0 : post(o.endpoint, o.body, reply, 30000);
+    if (!late && (code <= 0 || code == 401 || code == 403)) return code <= 0 ? -1 : code;  // relay unreachable: retry
+    json::Value v;
+    bool ok = code == 200 && json::parse(reply, v) && v.get("ok") && v.get("ok")->type == json::Value::Bool && v.get("ok")->b;
+    std::string err = late ? "the relay couldn't be reached in time" : errorText(reply);
+    if (err.empty() && !ok) err = "the relay answered " + std::to_string(code);
+    console::emit("{\"evt\":\"call\",\"ok\":" + std::string(ok ? "true" : "false") + ",\"err\":\"" + mime::jsonEscape(err) + "\"}");
+    std::lock_guard<std::mutex> l(mu);
+    if (!outbox.empty() && outbox.front().id == o.id) outbox.pop_front();
+    if (!ok)
+      enqueueLocked("n" + o.id, relayproto::sendBody("n" + o.id, "Couldn't phone you", {"About the alert above: " + err + "."}, {},
+                                                     {"", "", "grey", {}}));
+    return 200;
+  }
   bool say = strcmp(o.endpoint, "say") == 0;
   if (say && (int32_t)(millis() - o.until) > 0) {  // too late to say it now
     echo::result(false, "an announcement waited too long for the relay; dropped");
@@ -449,6 +467,13 @@ static void handleEvent(const relayproto::Event& e) {
     confirm(e.seq, was ? "Alarm off" : "The alarm had already stopped",
             {was ? "Have a good day." : "Nothing is playing on the Echo."}, {}, {"", "", was ? "green" : "grey", {}});
     note(e, "alarm off");
+    return;
+  }
+
+  // Wi-Fi watch: "Watch this device", "It's known", "Stop watching" (guard.h).
+  if (e.type == "button" && e.id.compare(0, 5, "wifi:") == 0) {
+    guard::press(e.id);
+    note(e, "wifi watch");
     return;
   }
 
@@ -711,6 +736,13 @@ void say(const std::string& id, const std::string& body) {
   if (!configured()) return;
   std::lock_guard<std::mutex> l(mu);
   enqueueLocked(id, body, "say", millis() + 9UL * 60 * 1000);
+}
+
+void call(const std::string& id, const std::string& text) {
+  if (!configured()) return;
+  std::string body = "{\"made\":" + std::to_string((long long)time(nullptr)) + ",\"text\":\"" + mime::jsonEscape(text) + "\"}";
+  std::lock_guard<std::mutex> l(mu);
+  enqueueLocked(id, body, "call", millis() + 9UL * 60 * 1000);
 }
 
 void notify(const std::string& id, const std::string& title, const std::vector<std::string>& lines,

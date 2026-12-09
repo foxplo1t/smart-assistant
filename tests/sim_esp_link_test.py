@@ -22,7 +22,7 @@ SECRETS = {"ESP_WIFI_SSID": "HomeNet", "ESP_WIFI_PASSWORD": "wifi-Secret-123",
            "ICLOUD_EMAIL": "me@icloud.test", "ICLOUD_APP_PASSWORD": "aaaa-bbbb-cccc-dddd",
            "WEATHER_LATLON": "37.98,23.73", "BRIEFING_TIME": "08:00", "BRIEFING_LEAD_MINUTES": "60",
            "BRIEFING_EARLIEST": "06:30", "PHONE_WIFI_MAC": "0A-11-22-33-44-55", "VOICEMONKEY_TOKEN": "vm" * 10,
-           "ECHO_HOURS": "10:00-22:10"}
+           "ECHO_HOURS": "10:00-22:10", "WATCH_WIFI_MACS": "9A-11-22-33-44-55, 02:00:00:00:00:01"}
 for k, v in SECRETS.items():
     os.environ["CALLME_OVERRIDE_" + k] = v
 
@@ -155,7 +155,8 @@ def test_provision_sends_all_settings_and_hides_secrets():
                           "cal_user": "me@icloud.test", "cal_pass": "aaaa-bbbb-cccc-dddd", "brief": "08:00,60,06:30",
                           "wx": "37.98,23.73", "phone_mac": "0a:11:22:33:44:55", "echo": "10:00-22:10",
                           # no extra Gmail accounts in .env: taken off the board
-                          "imap_user2": "", "imap_pass2": "", "imap_user3": "", "imap_pass3": ""}
+                          "imap_user2": "", "imap_pass2": "", "imap_user3": "", "imap_pass3": "",
+                          "watch": "9a:11:22:33:44:55,02:00:00:00:00:01"}
     assert "(2 entries)" in printed and "(36 characters)" in printed and "$0.50" in printed
     for secret in ("wifi-Secret-123", "abcd efgh ijkl mnop", "abcdefghijklmnop", "someone@gmail.com",
                    SECRETS["ESP_ANTHROPIC_API_KEY"], "mom@gmail.com", SECRETS["RELAY_BOARD_SECRET"], "aaaa-bbbb-cccc-dddd"):

@@ -620,6 +620,31 @@ def test_say_makes_greek_audio_and_plays_it(r, d):
         cfg.write_text(original)
 
 
+def test_alert_call_waits_for_the_pc(r, d):
+    # The PC hasn't checked in: the alert is kept, and the board hears there's no call yet.
+    st, j = board(r, "call", {"made": int(time.time()), "text": "A watched phone joined <your> Wi-Fi."})
+    assert st == 200 and j["ok"] is False and j["queued"] is True and "PC is off" in j["error"], j
+    # The relay itself never phones anyone.
+    assert not [x for x in d.requests if "telnyx" in x["path"]]
+    # The PC collects it (once), and from then on counts as on.
+    st, j = board(r, "pc", {"probe": True})
+    assert st == 200 and [a["text"] for a in j["alerts"]] == ["A watched phone joined <your> Wi-Fi."], j
+    st, j = board(r, "pc", {"probe": True})
+    assert j["alerts"] == [], j
+    st, j = board(r, "call", {"made": int(time.time()), "text": "again"})
+    assert j["ok"] is True, j
+    # Too old or empty: not kept. The PC collecting doesn't count as the board checking in.
+    st, j = board(r, "call", {"made": int(time.time()) - 900, "text": "x"})
+    assert j["ok"] is False and "too old" in j["error"], j
+    st, j = board(r, "call", {"made": int(time.time()), "text": "  "})
+    assert j["ok"] is False and j["error"] == "nothing to say", j
+    st, j = board(r, "pc", {"probe": True})
+    assert [a["text"] for a in j["alerts"]] == ["again"], j
+    # Only someone with the shared secret can collect.
+    st, j = board(r, "pc", {"probe": True}, secret="wrong")
+    assert st == 401, (st, j)
+
+
 def test_wake_alarm_sound_then_music(r, d):
     cfg = r.app / "config.php"
     original = cfg.read_text()

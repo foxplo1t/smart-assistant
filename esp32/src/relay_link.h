@@ -38,6 +38,11 @@ void notify(const std::string& id, const std::string& title, const std::vector<s
 // within 9 minutes.
 void say(const std::string& id, const std::string& body);
 
+// Ask for a phone call with a short spoken alert, for alerts that can't wait. The relay only
+// keeps it (call.php); the PC's call server collects it and phones the owner, so there is no
+// call while the PC is off, and Discord says so under the alert. Dropped after 9 minutes.
+void call(const std::string& id, const std::string& text);
+
 // Change a message sent earlier with notify() (same id): new title, lines,
 // color and buttons (none = the buttons go away). Sender, fields and the quote
 // stay unless dropQuote. Does nothing if the relay no longer knows the message.

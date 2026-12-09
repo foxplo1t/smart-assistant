@@ -63,6 +63,8 @@ AWAY_CHECK = _bool("CALL_ONLY_WHEN_AWAY_FROM_PC", "true")
 QUIET_HOURS = env("QUIET_HOURS", "")
 # Safety cap against runaway call loops.
 MAX_CALLS_PER_HOUR = int(env("MAX_CALLS_PER_HOUR", "8"))
+# Home alerts from the board (its Wi-Fi watch): this server collects them from the relay and phones.
+ALERT_CALLS = env("ALERT_CALLS", "true").lower() not in ("0", "false", "no", "off")
 # After you send a message from another device (e.g. the Claude app on your phone), don't call for
 # this many minutes, unless you're back at the PC. 0 = off.
 REMOTE_QUIET_MINUTES = float(env("NO_CALLS_AFTER_PHONE_APP_MINUTES", "30"))

@@ -36,6 +36,7 @@ CRON_LINE = "* * * * * php /home/container/relay-app/cron.php >> /home/container
 # local file -> path on the hosting (relative to /home/container)
 CODE_FILES = [("relay/public/send.php", "www/relay/send.php"), ("relay/public/discord.php", "www/relay/discord.php"),
               ("relay/public/poll.php", "www/relay/poll.php"), ("relay/public/say.php", "www/relay/say.php"),
+              ("relay/public/call.php", "www/relay/call.php"), ("relay/public/pc.php", "www/relay/pc.php"),
               ("relay/app/lib.php", "relay-app/lib.php"),
               ("relay/app/cron.php", "relay-app/cron.php")]
 # uploaded only when present: your own wake-up sound (not in the repo; any MP3 at 48 kbit/s mono 24 kHz)

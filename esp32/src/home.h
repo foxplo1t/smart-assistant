@@ -10,6 +10,8 @@
 #include <stdint.h>
 
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace home {
 
@@ -29,6 +31,11 @@ bool atHome();
 bool enabled();
 // HOME DEBUG [ip] over USB: the board's ARP table, before and after asking `ip`.
 std::string debug(const std::string& ipText);
+// Shared with the Wi-Fi watch (guard.h). Addresses in network byte order.
+void arpAsk(uint32_t ip);                              // ARP to everyone
+void arpAskDirect(uint32_t ip, const uint8_t mac[6]);  // ARP sent only to that device
+uint32_t inTable(const uint8_t mac[6]);                // its address in the ARP table (0: not there)
+void tableEntries(std::vector<std::pair<uint32_t, std::string>>& out);  // (address, 6-byte hardware address)
 // Extra STATUS fields: ,"home":{"state":"home|away|unknown|off","seen_min":N,"ip":"..."}
 std::string statusFields();
 #endif

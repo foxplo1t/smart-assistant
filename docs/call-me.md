@@ -61,6 +61,9 @@ After changing `.env`, restart the server with `/callme stop`. The next Claude s
   - The model (~1.6 GB, Hugging Face cache) loads while the phone rings and unloads after `LOCAL_STT_IDLE_MINUTES`. If it's missing or slower than `LOCAL_STT_WAIT_SECONDS`, calls carry on with the provider's result.
 - **Logs:** `calls.log` (rotating, phone numbers and secrets masked), plus `logs/` for the server, tunnel and hook.
 
+## Home alerts from the board
+While the server runs it also checks the relay every 15 seconds (`pc.php`) for alerts the board left there, such as a watched phone joining the home Wi-Fi. Each one is a short call that says the alert twice and hangs up; there is nothing to answer. Alerts ignore snooze and quiet hours, but not `/callme off`, and count towards `MAX_CALLS_PER_HOUR`. When the PC is off there is no call, only the Discord alert. `ALERT_CALLS=false` in `.env` turns this off.
+
 ## Provider: Telnyx (Greek number) or Twilio
 `PROVIDER=telnyx|twilio` in `.env`; everything provider-specific is in `providers.py`.
 - **Telnyx** (Greek +30 local number, $1 setup + $1/month): `telnyx_setup.py` allows calls to Greece on the outbound

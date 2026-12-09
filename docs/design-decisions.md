@@ -190,6 +190,16 @@ Each entry records the problem, the decision, the reasoning, and the alternative
 
 ---
 
+### D17a. Spotting visitors by listening for DHCP, not by asking the router
+
+**Context.** The owner wants to know when an unwelcome visitor who already has the Wi-Fi password is back. The visitor's phone address is not known in advance, and the router (an ISP model) offers no API or notification for new devices.
+
+**Decision.** The board listens for the DHCP requests that every device broadcasts when it joins and alerts on Discord about any device it does not know. The usual devices are learned only from network sweeps during the first day, never from a join, so there is no silent window. A press watches a device, which then alerts on every arrival and when it leaves.
+
+**Why.** It needs nothing from the router, works for a phone whose address is unknown, and the request usually carries the device's name (Samsung phones send their model, such as "Galaxy-S24-Ultra"). Android keeps one private MAC address per network by default, so the same phone keeps the same address on every visit.
+
+**Also considered.** Polling the router's device list (no API, and it would need the router password on the board). Sniffing Wi-Fi probe requests in promiscuous mode (phones randomize the address in probes, and it would cost RAM the board does not have). Changing the Wi-Fi password, which keeps the visitor off the network but also makes their phone invisible to this check; that choice is left to the user.
+
 ## Telephony (PC)
 
 ### D20. Telnyx over the home landline

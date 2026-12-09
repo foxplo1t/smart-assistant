@@ -60,7 +60,7 @@ Key properties:
 
 ## 2. Firmware structure
 
-The firmware is split into small modules. Every module whose logic can run without hardware (parsing, decisions, request building) is plain C++ and is compiled and tested on the PC (`esp32/hosttest/`, 794 checks).
+The firmware is split into small modules. Every module whose logic can run without hardware (parsing, decisions, request building) is plain C++ and is compiled and tested on the PC (`esp32/hosttest/`, 832 checks).
 
 ```mermaid
 flowchart TB
@@ -239,6 +239,24 @@ Each minute the board checks the phone's last known address:
 3. A TCP connection attempt to the iPhone's sync port (62078), which wakes the radio; either a reply or a refusal produces an ARP entry.
 
 If the phone is not at its last address, the board sweeps the /24 network at most every 10 minutes. The 20-minute away threshold absorbs the periods when an idle iPhone drops off Wi-Fi.
+
+### Wi-Fi watch
+
+A device that joins the network broadcasts a DHCP request with its MAC address and, usually, its name. The board listens on UDP port 67 (`esp32/src/guard.h`) and so hears every join without asking the router.
+
+```mermaid
+flowchart TD
+    J["DHCP request heard"] --> W{"Watched?"}
+    W -->|"yes"| WA["Red alert unless it is still here<br/>or was alerted in the last 30 min"]
+    W -->|"no"| U{"Known?"}
+    U -->|"yes"| I["Nothing"]
+    U -->|"no"| UA["Orange alert: Watch this device / It's known<br/>(again on each join, at most every 30 min)"]
+```
+
+- Known devices are the owner's phone and, during the first 24 hours, every device that answers a broadcast ARP sweep of the network (every two hours): the ones that stay connected. The board then posts that list. A device that joins is never learned silently, so a visitor on the first day is still reported, and a sweep never marks a device the user was already alerted about as known.
+- Watched devices (from a button, or `WATCH_WIFI_MACS` in `.env`) are checked every minute with a unicast ARP request at their last address and swept for every 10 minutes when absent. Twenty minutes without a sign sends a "has left" message.
+- A watched device's arrival also phones the owner, but only from the PC. The board leaves the alert at the relay (`call.php`), which places no calls and holds no telephony key. The PC's call server, while it runs, collects alerts every 15 seconds (`pc.php`, signed with the shared secret) and places a short call that says the alert twice. When the PC is off, Discord says there was no call under the alert.
+- Known and watched addresses are kept in flash (64 and 8 at most). Nothing is announced on the Echo, so a visitor does not hear the alert.
 
 ## 8. Firmware updates
 

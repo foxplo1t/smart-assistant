@@ -61,7 +61,7 @@ flowchart LR
 | The board is stolen | Secrets are sealed with a key that never leaves the chip's eFuse. The API key has spending limits. Every credential can be revoked independently in about a minute. |
 | A bug causes runaway API spending | One request at a time; a daily cap kept in flash; a monthly workspace limit; a `/pause` command. |
 | The board crashes on a specific email | Crash notes in RTC memory identify the email; after two crashes it is skipped and reported instead of looping. |
-| Network attacker between the board and a service | All connections use TLS with certificate validation against a pinned set of root CAs (`esp32/src/certs.h`). The board opens no listening ports. |
+| Network attacker between the board and a service | All connections use TLS with certificate validation against a pinned set of root CAs (`esp32/src/certs.h`). The board opens no listening TCP ports; its only listening socket is the receive-only DHCP listener of the Wi-Fi watch. |
 | A sent reply contains a placeholder or wrong content | Drafts with placeholders cannot be sent; sending needs two presses; the board sends only the exact draft it saved, to the address it answers, after confirming the draft in Gmail is unchanged. |
 
 ## Known limitations
@@ -69,6 +69,8 @@ flowchart LR
 - **Physical attack with custom firmware.** Someone with the board could flash their own firmware over USB and use the chip's HMAC key. Secure boot would prevent this but permanently locks USB flashing, so it is deferred.
 - **Plain-text secrets on the PC.** The `.env` file on the developer's PC holds the secrets unencrypted; the PC is assumed to be trusted.
 - **Discord is not end-to-end encrypted.** Alerts carry only the sender, the subject and a one-line summary. Reply drafts show their full text, which anyone with access to the private channel can read.
+- **Alert calls trust the relay for their words.** A compromised relay could make the PC phone the owner with misleading text. It cannot choose the number, and the PC's hourly call cap still applies.
+- **The Wi-Fi watch trusts the local network.** Anyone on the Wi-Fi can forge a DHCP request and cause a false alert, and a device whose owner turns on a new random address per connection appears as a new unknown device each time. The listening socket (UDP 67) only receives; it never answers.
 - **The app password grants full mailbox access.** This is the cost of avoiding a cloud OAuth project; it is limited by the controls above.
 
 ## Reporting
