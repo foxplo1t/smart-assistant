@@ -60,7 +60,7 @@ Key properties:
 
 ## 2. Firmware structure
 
-The firmware is split into small modules. Every module whose logic can run without hardware (parsing, decisions, request building) is plain C++ and is compiled and tested on the PC (`esp32/hosttest/`, 832 checks).
+The firmware is split into small modules. Every module whose logic can run without hardware (parsing, decisions, request building) is plain C++ and is compiled and tested on the PC (`esp32/hosttest/`, 835 checks).
 
 ```mermaid
 flowchart TB
@@ -121,7 +121,7 @@ Each TLS connection costs about 40 KB of RAM, so the design keeps at most two op
 flowchart TD
     A["Gmail pushes EXISTS<br/>(IMAP IDLE, renewed every 10 min)"] --> B["Fetch headers + first 8 KB of text<br/>BODY.PEEK: mail stays unread"]
     B --> C{"Code prefilter<br/>(no AI)"}
-    C -->|"List-Unsubscribe, bulk,<br/>Promotions / Social tab,<br/>muted sender"| D["Counted in the next digest"]
+    C -->|"List-Id, Precedence: bulk,<br/>Promotions / Social tab,<br/>muted sender"| D["Counted in the next digest"]
     C -->|"VIP sender"| E["Urgent"]
     C -->|"everything else"| F["Haiku 5.5<br/>effort low, JSON schema, 400 tokens max"]
     F --> G{"Category"}
@@ -132,7 +132,10 @@ flowchart TD
     H --> J["Discord card: Send / Redo with notes / Mute"]
     J -->|"Send, then Yes, send"| K["SMTP send of that exact draft<br/>after checking it is unchanged"]
     G -->|"has a date in it"| L["Calendar check (section 5)"]
+    F -->|"job or paid-work offer"| M["Green Discord card at once:<br/>Job or work offer"]
 ```
+
+Haiku also flags job and paid-work offers: a recruiter, an internship, a paid collaboration, or news on an application. These are posted at once whatever their category, because the owner is looking for work. Cold emails from outreach tools carry an unsubscribe link, so a `List-Unsubscribe` header alone no longer skips the AI; mailing lists and `Precedence: bulk` still do.
 
 Design points:
 

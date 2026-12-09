@@ -257,7 +257,8 @@ static void testJson() {
 
 static void testSorter() {
   // filters
-  CHECK_EQ(sorter::prefilter("From: a@b\r\nList-Unsubscribe: <x>\r\n", false), "newsletter");
+  CHECK_EQ(sorter::prefilter("From: a@b\r\nList-Unsubscribe: <x>\r\n", false), "");  // cold outreach: Haiku decides
+  CHECK_EQ(sorter::prefilter("From: a@b\r\nList-Unsubscribe: <x>\r\nList-Id: <n.x>\r\n", false), "mailing list");
   CHECK_EQ(sorter::prefilter("From: a@b\r\nPrecedence: Bulk\r\n", false), "bulk mail");
   CHECK_EQ(sorter::prefilter("From: a@b\r\n", true), "Gmail Promotions/Social");
   CHECK_EQ(sorter::prefilter("From: a@b\r\nSubject: hi\r\n", false), "");
@@ -303,7 +304,10 @@ static void testSorter() {
 
   CHECK(!res.calendar);  // no "calendar" field: false
   res = sorter::parseResponse(200, "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"category\\\":\\\"fyi\\\",\\\"summary\\\":\\\"Flight\\\",\\\"language\\\":\\\"en\\\",\\\"calendar\\\":true}\"}]}");
-  CHECK(res.ok && res.calendar);
+  CHECK(res.ok && res.calendar && !res.job);
+  res = sorter::parseResponse(200, "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"category\\\":\\\"needs_reply\\\",\\\"summary\\\":\\\"Offer\\\",\\\"language\\\":\\\"en\\\",\\\"calendar\\\":false,\\\"job\\\":true}\"}]}");
+  CHECK(res.ok && res.job && res.category == "needs_reply");
+  CHECK(req.find("\"job\":{\"type\":\"boolean\"}") != std::string::npos);
   CHECK(req.find("\"calendar\":{\"type\":\"boolean\"}") != std::string::npos);
 
   res = sorter::parseResponse(200, "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"category\\\":\\\"party\\\",\\\"summary\\\":\\\"x\\\",\\\"language\\\":\\\"en\\\"}\"}]}");

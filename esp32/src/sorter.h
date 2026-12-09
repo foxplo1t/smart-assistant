@@ -21,12 +21,13 @@ struct Result {
   long tokIn = 0, tokOut = 0;
   bool ok = false;          // Haiku answered with a valid category
   bool calendar = false;    // it holds a dated event, booking or deadline (or moves/cancels one)
+  bool job = false;         // a job or paid-work offer, a recruiter, or news on an application
   bool keyRejected = false; // 401/403: stop calling until the key changes
   bool retryable = false;   // rate limit, overload, network
 };
 
-// Code-only filter on the fetched headers (List-Unsubscribe, List-Id, Precedence)
-// plus Gmail's own Promotions/Social tabs. Returns a reason, or "" to ask Haiku.
+// Code-only filter on the fetched headers (List-Id, Precedence) plus Gmail's own
+// Promotions/Social tabs. A List-Unsubscribe header alone still goes to Haiku. Returns a reason, or "" to ask Haiku.
 std::string prefilter(const std::string& headers, bool gmailPromoOrSocial);
 
 // VIP list: entries separated by commas or new lines. "name@x.com" matches the
