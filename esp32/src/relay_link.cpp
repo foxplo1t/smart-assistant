@@ -762,7 +762,7 @@ void edit(const std::string& id, const std::string& title, const std::vector<std
 
 void noteEmail(uint32_t uid, const std::string& fromName, const std::string& addr, const std::string& subject,
                const std::string& category, const std::string& summary, bool vip, bool drafted,
-               const std::string& account, bool job) {
+               const std::string& account, bool job, bool debt) {
   bool on = configured();
   std::lock_guard<std::mutex> l(mu);
   if (!addr.empty()) {
@@ -773,7 +773,7 @@ void noteEmail(uint32_t uid, const std::string& fromName, const std::string& add
   if (digest.size() >= DIGEST_MAX) digest.erase(digest.begin());
   digest.push_back({category, fromName.empty() ? addr : fromName, subject, summary, drafted, uid});
 
-  if (on && (category == "urgent" || job)) {
+  if (on && (category == "urgent" || job || debt)) {
     std::vector<std::string> lines;
     if (!summary.empty()) lines.push_back(summary);
     std::string u = std::to_string(uid);
@@ -790,11 +790,15 @@ void noteEmail(uint32_t uid, const std::string& fromName, const std::string& add
       buttons.push_back({"skip:u" + u, "Don't reply", "secondary"});
     }
     std::string id = "u" + std::to_string(uid);
-    relayproto::Extra extra{fromName, addr, job ? "green" : "red", {{"Subject", subject.empty() ? "(none)" : subject}}};
+    relayproto::Extra extra{fromName, addr, job && !debt ? "green" : "red",
+                            {{"Subject", subject.empty() ? "(none)" : subject}}};
     if (addr.empty()) extra.fields.insert(extra.fields.begin(), {"From", fromName.empty() ? "(unknown)" : fromName});
     if (!account.empty()) extra.fields.push_back({"Account", account});
-    std::string title = job ? (category == "urgent" ? "Urgent: job or work offer" : "Job or work offer")
-                            : (vip ? "Urgent email (VIP sender)" : "Urgent email");
+    std::string title = debt  ? "Email about a debt or legal claim"
+                        : job ? (category == "urgent" ? "Urgent: job or work offer" : "Job or work offer")
+                              : (vip ? "Urgent email (VIP sender)" : "Urgent email");
+    if (debt)
+      lines.push_back("Don't reply, pay or sign anything until you've checked who sent it and whether it's really yours.");
     enqueueLocked(id, relayproto::sendBody(id, title, lines, buttons, extra));
   }
 }

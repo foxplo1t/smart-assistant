@@ -22,6 +22,7 @@ struct Result {
   bool ok = false;          // Haiku answered with a valid category
   bool calendar = false;    // it holds a dated event, booking or deadline (or moves/cancels one)
   bool job = false;         // a job or paid-work offer, a recruiter, or news on an application
+  bool debt = false;        // about a debt, loan, guarantee or legal claim that may concern them
   bool keyRejected = false; // 401/403: stop calling until the key changes
   bool retryable = false;   // rate limit, overload, network
 };

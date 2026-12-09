@@ -306,7 +306,10 @@ static void testSorter() {
   res = sorter::parseResponse(200, "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"category\\\":\\\"fyi\\\",\\\"summary\\\":\\\"Flight\\\",\\\"language\\\":\\\"en\\\",\\\"calendar\\\":true}\"}]}");
   CHECK(res.ok && res.calendar && !res.job);
   res = sorter::parseResponse(200, "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"category\\\":\\\"needs_reply\\\",\\\"summary\\\":\\\"Offer\\\",\\\"language\\\":\\\"en\\\",\\\"calendar\\\":false,\\\"job\\\":true}\"}]}");
-  CHECK(res.ok && res.job && res.category == "needs_reply");
+  CHECK(res.ok && res.job && !res.debt && res.category == "needs_reply");
+  res = sorter::parseResponse(200, "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"category\\\":\\\"urgent\\\",\\\"summary\\\":\\\"Debt notice\\\",\\\"language\\\":\\\"el\\\",\\\"calendar\\\":false,\\\"job\\\":false,\\\"debt\\\":true}\"}]}");
+  CHECK(res.ok && res.debt && !res.job && res.category == "urgent");
+  CHECK(req.find("\"debt\":{\"type\":\"boolean\"}") != std::string::npos);
   CHECK(req.find("\"job\":{\"type\":\"boolean\"}") != std::string::npos);
   CHECK(req.find("\"calendar\":{\"type\":\"boolean\"}") != std::string::npos);
 

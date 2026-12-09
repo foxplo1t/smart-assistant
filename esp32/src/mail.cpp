@@ -1406,8 +1406,9 @@ static void handleOne(const Pending& m, bool inPromoTab) {
   }
   report(id, e, r, drafted);
   relay::noteEmail(id, e.fromName, e.fromAddr, e.subject, r.category, r.summary, vip, drafted, multi ? myAddr : "",
-                   r.ok && r.job && !muted);
-  if (!muted && r.category == "urgent") {  // read out on the Echo when you're home (echo.h)
+                   r.ok && r.job && !muted, r.ok && r.debt);
+  // Read out on the Echo when you're home (echo.h); never debt or legal emails, which others may hear.
+  if (!muted && r.category == "urgent" && !(r.ok && r.debt)) {
     std::string who = e.fromName.empty() ? e.fromAddr.substr(0, e.fromAddr.find('@')) : e.fromName;
     echo::say("urgent email", echo::emailParts(who, r.summary.empty() ? e.subject : r.summary));
   }

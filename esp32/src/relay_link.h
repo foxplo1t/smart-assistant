@@ -24,11 +24,12 @@ void begin();
 
 // Called by the mail code after each email is reported. uid: the email's ref (accounts.h).
 // job: a job or paid-work offer; posted at once (green) even when it isn't urgent.
+// debt: about a debt, loan, guarantee or legal claim; posted at once (red), never read on the Echo.
 // drafted: a reply draft was saved in Gmail. account: the address it came to, shown on the alert
 // when more than one Gmail account is checked ("" = don't show).
 void noteEmail(uint32_t uid, const std::string& fromName, const std::string& addr, const std::string& subject,
                const std::string& category, const std::string& summary, bool vip, bool drafted,
-               const std::string& account = "", bool job = false);
+               const std::string& account = "", bool job = false, bool debt = false);
 
 // Queue a Discord message (dropped if the relay isn't set up). A message id
 // that is already waiting isn't queued twice.

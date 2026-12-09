@@ -60,7 +60,7 @@ Key properties:
 
 ## 2. Firmware structure
 
-The firmware is split into small modules. Every module whose logic can run without hardware (parsing, decisions, request building) is plain C++ and is compiled and tested on the PC (`esp32/hosttest/`, 835 checks).
+The firmware is split into small modules. Every module whose logic can run without hardware (parsing, decisions, request building) is plain C++ and is compiled and tested on the PC (`esp32/hosttest/`, 837 checks).
 
 ```mermaid
 flowchart TB
@@ -133,9 +133,12 @@ flowchart TD
     J -->|"Send, then Yes, send"| K["SMTP send of that exact draft<br/>after checking it is unchanged"]
     G -->|"has a date in it"| L["Calendar check (section 5)"]
     F -->|"job or paid-work offer"| M["Green Discord card at once:<br/>Job or work offer"]
+    F -->|"debt, loan, guarantee<br/>or legal claim"| N["Red Discord card at once,<br/>never read on the Echo"]
 ```
 
 Haiku also flags job and paid-work offers: a recruiter, an internship, a paid collaboration, or news on an application. These are posted at once whatever their category, because the owner is looking for work. Cold emails from outreach tools carry an unsubscribe link, so a `List-Unsubscribe` header alone no longer skips the AI; mailing lists and `Precedence: bulk` still do.
+
+Haiku also flags emails about a debt, loan, guarantee, collection, court case or legal notice that may concern the owner, including someone else's debt being linked to them. These get a red card at once with a warning not to reply, pay or sign before checking, and are never read aloud on the Echo, since others in the house may hear.
 
 Design points:
 
