@@ -1701,6 +1701,16 @@ static void testNews() {
     std::vector<news::Exam> exams;
     CHECK(got.empty() && !news::parseExams(got, exams));
   }
+  {  // read one event at a time: braces and quotes inside strings don't confuse it
+    std::vector<news::Exam> exams;
+    std::string j = " [{\"title\":\"A {x} \\\"q\\\" ]\",\"start\":\"2026-01-19T09:00:00+02:00\","
+                    "\"end\":\"2026-01-19T11:00:00+02:00\",\"extendedProps\":{\"title\":\"Φυσική Ι\",\"desc\":\"(302)\"}},"
+                    "{\"title\":\"B\",\"start\":\"2026-01-20T09:00:00+02:00\",\"end\":\"2026-01-20T11:00:00+02:00\"}]";
+    CHECK(news::parseExams(j, exams) && exams.size() == 2);
+    CHECK(exams.size() == 2 && exams[0].subject == "Φυσική Ι" && exams[1].subject == "B");
+    CHECK(!news::parseExams("[{\"title\":\"cut", exams));
+    CHECK(!news::parseExams("{\"title\":\"not a list\"}", exams));
+  }
   CHECK(news::isoTime("2026-01-19T09:00:00+02:00") == W(2026, 1, 19, 9));
   CHECK(news::isoTime("2026-07-01T09:00:00+03:00") == S(2026, 7, 1, 9));
   CHECK(news::isoTime("2026-01-19T07:00:00Z") == W(2026, 1, 19, 9));

@@ -60,7 +60,7 @@ Key properties:
 
 ## 2. Firmware structure
 
-The firmware is split into small modules. Every module whose logic can run without hardware (parsing, decisions, request building) is plain C++ and is compiled and tested on the PC (`esp32/hosttest/`, 842 checks).
+The firmware is split into small modules. Every module whose logic can run without hardware (parsing, decisions, request building) is plain C++ and is compiled and tested on the PC (`esp32/hosttest/`, 846 checks).
 
 ```mermaid
 flowchart TB

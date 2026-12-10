@@ -271,12 +271,42 @@ long long isoTime(const std::string& s) {
   return t - off;
 }
 
+// The top-level {...} items of a JSON array, as (start, length) spans (strings and escapes
+// respected). False if the text isn't an array or is cut off.
+static bool arrayObjects(const std::string& s, std::vector<std::pair<size_t, size_t>>& spans) {
+  size_t i = s.find_first_not_of(" \t\r\n");
+  if (i == std::string::npos || s[i] != '[') return false;
+  int depth = 0;
+  bool inStr = false, esc = false;
+  size_t start = 0;
+  for (; i < s.size(); i++) {
+    char c = s[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c == '\\') esc = true;
+      else if (c == '"') inStr = false;
+      continue;
+    }
+    if (c == '"') inStr = true;
+    else if (c == '[' || c == '{') {
+      if (depth == 1 && c == '{') start = i;
+      depth++;
+    } else if (c == ']' || c == '}') {
+      depth--;
+      if (depth == 1 && c == '}') spans.push_back({start, i - start + 1});
+      if (depth == 0) return true;
+    }
+  }
+  return false;
+}
+
 bool parseExams(const std::string& evtsJson, std::vector<Exam>& out) {
   out.clear();
-  json::Value v;
-  if (!json::parse(evtsJson, v) || v.type != json::Value::Arr) return false;
-  for (const auto& it : v.arr) {
-    if (it.type != json::Value::Obj) continue;
+  std::vector<std::pair<size_t, size_t>> spans;
+  if (!arrayObjects(evtsJson, spans)) return false;
+  for (const auto& sp : spans) {
+    json::Value it;  // one event's parse tree at a time: the whole list's didn't fit beside TLS
+    if (!json::parse(evtsJson.substr(sp.first, sp.second), it) || it.type != json::Value::Obj) continue;
     Exam e;
     const json::Value* x = it.get("extendedProps");
     e.subject = htmlText(x ? x->str("title") : it.str("title"), 200);
@@ -374,6 +404,7 @@ RTC_NOINIT_ATTR static int32_t oomCount;
 static size_t postsSeen = 0, examsFound = 0;
 static std::string postsErr, examsErr;
 static std::atomic<bool> wantPoll{false};
+static const char* step = "";  // what the poll was doing (named in an out-of-memory error)
 static std::atomic<long> wantCheck{0};
 
 static void load() {
@@ -451,6 +482,7 @@ static std::string hex8(uint32_t h) {
 
 // One post: Discord, then the calendar check. forced: even if its text didn't change.
 static void handle(const Post& p, bool forced) {
+  step = "a post";
   std::string reply, err, html;
   int code = get("/wp-json/wp/v2/posts/" + std::to_string(p.id) + "?_fields=content", reply, 64 * 1024, err);
   if (code != 200 || !parseContent(reply, html)) html.clear();
@@ -500,6 +532,7 @@ static void handle(const Post& p, bool forced) {
 
 static bool pollPosts() {
   crash::doing("reading the department site's news");
+  step = "the post list";
   std::string reply, err;
   int code = get(LIST_PATH, reply, 48 * 1024, err);
   std::vector<Post> posts;
@@ -560,6 +593,7 @@ static bool pollExams() {
     return true;
   }
   crash::doing("reading the department's exam schedule");
+  step = "the exam schedule";
   std::string reply, err;
   EvtsFilter f;
   int code = get(EXAM_PATH, reply, 64 * 1024, err, &f);
@@ -671,7 +705,8 @@ void tick(void (*freeLink)()) {
     if (oomCount < 3) oomCount++;
     long long wait = (6 * 3600LL) << (oomCount - 1);  // 6 h, 12 h, 24 h
     oomUntil = now + wait;
-    postsErr = "ran out of memory reading the site; next try in " + std::to_string(wait / 3600) + " h";
+    postsErr = std::string("ran out of memory reading ") + (*step ? step : "the site") + "; next try in " +
+               std::to_string(wait / 3600) + " h";
     nextPosts = oomUntil;
     nextExams = std::max(nextExams, oomUntil);
     health::requestRestart("out of memory reading the department site");

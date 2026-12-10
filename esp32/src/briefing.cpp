@@ -6,6 +6,7 @@
 #include <WiFiClientSecure.h>
 #include <time.h>
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <vector>
@@ -117,6 +118,7 @@ class Sink : public Stream {
   Sink(std::string& out, size_t cap, cal::StreamFilter* filter = nullptr) : out_(out), cap_(cap), filter_(filter) {}
   size_t write(uint8_t c) override { return write(&c, 1); }
   size_t write(const uint8_t* b, size_t n) override {
+    grow(n);
     if (filter_) {
       size_t before = out_.size();
       filter_->feed((const char*)b, n, out_);
@@ -141,6 +143,15 @@ class Sink : public Stream {
   bool full = false;
 
  private:
+  // Make room for up to n more bytes in steps of about a quarter (at least 2 KB), never past the cap:
+  // std::string would double, and a 34 KB reply could then ask for one 64 KB block.
+  void grow(size_t n) {
+    size_t want = out_.size() + n;
+    if (want <= out_.capacity() || out_.size() >= cap_) return;
+    size_t next = std::max(want, out_.capacity() + std::max<size_t>(out_.capacity() / 4, 2048));
+    out_.reserve(std::min(next, cap_));
+  }
+
   std::string& out_;
   size_t cap_;
   cal::StreamFilter* filter_;
