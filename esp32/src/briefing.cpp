@@ -160,6 +160,7 @@ class Sink : public Stream {
 // One HTTPS request. Follows up to 3 redirects itself (keeping the method and body).
 // Returns the HTTP status or < 0 (err says why). d.url ends as the address that answered.
 int dav(Dav& d, std::string& reply, size_t cap, std::string& err) {
+  if (d.reserve) reply.reserve(std::min(d.reserve, cap));  // one block, before TLS breaks the heap up
   for (int hop = 0; hop < 4; hop++) {
     reply.clear();
     err.clear();

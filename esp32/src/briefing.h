@@ -53,6 +53,10 @@ struct Dav {
   bool dropTimezones = false;    // leave out VTIMEZONE blocks as the reply arrives (event lists)
   cal::StreamFilter* filter = nullptr;  // or keep only what this filter keeps (the cap applies to that)
   bool http10 = false;  // ask for HTTP/1.0: one plain reply, then the server closes (no chunks)
+  // Bytes to set aside for the reply before the TLS connection opens, while the heap still has a
+  // large free block: the handshake splits it up, and growing the reply later then needs a new
+  // block next to the old one. 0: grow as the reply arrives.
+  size_t reserve = 0;
   std::string etag;              // out: the reply's ETag
 };
 // One HTTPS request (redirects followed). The HTTP status, or < 0 with err.

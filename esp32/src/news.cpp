@@ -448,13 +448,14 @@ static void save() {
 }
 
 static int get(const std::string& path, std::string& reply, size_t cap, std::string& err,
-               cal::StreamFilter* filter = nullptr) {
+               cal::StreamFilter* filter = nullptr, size_t reserve = 0) {
   briefing::Dav d;
   d.method = "GET";
   d.url = std::string(SITE) + path;
   d.auth = false;  // never send the iCloud password to the department site
   d.filter = filter;
   d.http10 = true;  // the site answers in chunks, which the board's HTTP client reads badly
+  d.reserve = reserve;
   return briefing::dav(d, reply, cap, err);
 }
 
@@ -600,7 +601,9 @@ static bool pollExams() {
   step = "the exam schedule";
   std::string reply, err;
   EvtsFilter f;
-  int code = get(EXAM_PATH, reply, 64 * 1024, err, &f);
+  // The event list is about 35 KB (65 exams, December 2026): grown piece by piece next to the
+  // site's TLS session, it ran out of memory with 143 KB free.
+  int code = get(EXAM_PATH, reply, 64 * 1024, err, &f, 48 * 1024);
   std::vector<Exam> exams;
   if (code != 200 || !parseExams(reply, exams)) {
     std::lock_guard<std::mutex> l(mu);
@@ -685,7 +688,10 @@ void tick(void (*freeLink)()) {
   }
   long check = wantCheck.exchange(0);
   bool poll = wantPoll.exchange(false);
-  if (poll) nextPosts = nextExams = now;
+  if (poll) {  // asked for: read the posts now and the exams right after, even during a back-off
+    oomUntil = 0;
+    nextPosts = nextExams = now;
+  }
   try {
     if (check > 0) {
       freeLink();
@@ -709,11 +715,15 @@ void tick(void (*freeLink)()) {
     if (oomCount < 3) oomCount++;
     long long wait = (6 * 3600LL) << (oomCount - 1);  // 6 h, 12 h, 24 h
     oomUntil = now + wait;
-    postsErr = std::string("ran out of memory reading ") + (*step ? step : "the site") + "; next try in " +
-               std::to_string(wait / 3600) + " h";
+    std::string what = *step ? step : "the department site";
+    postsErr = "ran out of memory reading " + what + "; next try in " + std::to_string(wait / 3600) + " h";
     nextPosts = oomUntil;
     nextExams = std::max(nextExams, oomUntil);
-    health::requestRestart("out of memory reading the department site");
+    // Named in `esp status` after the restart, with the largest free block when it happened.
+    std::string why = "out of memory reading " + what + " (free block " +
+                      std::to_string(health::largestBlock() / 1024) + " KB)";
+    console::error("news", postsErr + " (largest free block " + std::to_string(health::largestBlock()) + " bytes)");
+    health::requestRestart(why.c_str());
   }
 }
 
