@@ -13,6 +13,7 @@
 #ifdef ARDUINO
 #include <Arduino.h>
 #include <LittleFS.h>
+#include <esp_attr.h>
 #include <time.h>
 
 #include <atomic>
@@ -363,6 +364,13 @@ static std::vector<Known> known;
 static std::deque<std::pair<long long, std::string>> lately;  // (when, "New: title")
 static long long postsAt = 0, examsAt = 0;  // last poll (success or not)
 static long long nextPosts = 0, nextExams = 0;
+// After running out of memory on the site, leave it alone for a while (6 h, 12 h, then a day).
+// Kept in RTC memory across the restart that follows: before, every start read the site again,
+// ran out again and restarted, about every 15 minutes.
+static const uint32_t OOM_MAGIC = 0x4e4f4f4d;  // "NOOM"
+RTC_NOINIT_ATTR static uint32_t oomMagic;
+RTC_NOINIT_ATTR static long long oomUntil;
+RTC_NOINIT_ATTR static int32_t oomCount;
 static size_t postsSeen = 0, examsFound = 0;
 static std::string postsErr, examsErr;
 static std::atomic<bool> wantPoll{false};
@@ -633,6 +641,10 @@ void tick(void (*freeLink)()) {
       nextExams = now + 240;
     }
   }
+  if (oomMagic == OOM_MAGIC && now < oomUntil) {
+    nextPosts = std::max(nextPosts, oomUntil);
+    nextExams = std::max(nextExams, oomUntil);
+  }
   long check = wantCheck.exchange(0);
   bool poll = wantPoll.exchange(false);
   if (poll) nextPosts = nextExams = now;
@@ -643,6 +655,7 @@ void tick(void (*freeLink)()) {
     } else if (now >= nextPosts) {
       freeLink();
       bool ok = pollPosts();
+      if (ok && oomMagic == OOM_MAGIC) oomCount = 0;
       postsAt = now;
       nextPosts = now + (ok ? POSTS_EVERY : RETRY);
     } else if (now >= nextExams && !store::getSetting("cal_user").empty()) {
@@ -653,9 +666,14 @@ void tick(void (*freeLink)()) {
     }
   } catch (const std::bad_alloc&) {
     std::lock_guard<std::mutex> l(mu);
-    postsErr = "ran out of memory reading the site; the board restarts when it's quiet";
-    nextPosts = now + RETRY;
-    nextExams = std::max(nextExams, now + RETRY);
+    if (oomMagic != OOM_MAGIC || oomCount < 0 || oomCount > 3) oomCount = 0;
+    oomMagic = OOM_MAGIC;
+    if (oomCount < 3) oomCount++;
+    long long wait = (6 * 3600LL) << (oomCount - 1);  // 6 h, 12 h, 24 h
+    oomUntil = now + wait;
+    postsErr = "ran out of memory reading the site; next try in " + std::to_string(wait / 3600) + " h";
+    nextPosts = oomUntil;
+    nextExams = std::max(nextExams, oomUntil);
     health::requestRestart("out of memory reading the department site");
   }
 }

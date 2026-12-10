@@ -60,7 +60,7 @@ Key properties:
 
 ## 2. Firmware structure
 
-The firmware is split into small modules. Every module whose logic can run without hardware (parsing, decisions, request building) is plain C++ and is compiled and tested on the PC (`esp32/hosttest/`, 837 checks).
+The firmware is split into small modules. Every module whose logic can run without hardware (parsing, decisions, request building) is plain C++ and is compiled and tested on the PC (`esp32/hosttest/`, 842 checks).
 
 ```mermaid
 flowchart TB
@@ -111,7 +111,9 @@ flowchart TB
     Store --> Vault
 ```
 
-Memory is the main constraint on this chip. Over many hours of TLS connections and large replies the heap fragments, until a calendar reply no longer fits in one free block. When that happens the work is put back rather than dropped, the waiting calendar checks are sealed into flash, and `health.cpp` restarts the board at the next quiet moment (no firmware on probation, no mail being drafted or sent, no Discord messages queued, no wake-up in progress, no model call running). The board also restarts once a night after a day of uptime, and `esp status` reports the largest free block.
+Memory is the main constraint on this chip. Over many hours of TLS connections and large replies the heap fragments, until a calendar reply no longer fits in one free block. When that happens the work is put back rather than dropped, the waiting calendar checks are sealed into flash, and `health.cpp` restarts the board at the next quiet moment (no firmware on probation, no mail being drafted or sent, no Discord messages queued, no wake-up in progress, nothing within 90 minutes before or 75 minutes after the wake-up time, no model call running). The board also restarts once a night after a day of uptime, and `esp status` reports the largest free block. When reading the department site runs out of memory, the site is left alone for 6, then 12, then 24 hours; that back-off is kept in RTC memory across the restart, so the board can't fall into a read, run out, restart loop. The last sign of the owner's phone is kept there too, so a restart doesn't make the board think they're away.
+
+At the wake-up time the board first looks for the phone afresh. If the phone still isn't seen, the briefing goes to Discord and the alarm waits: it plays as soon as the phone is seen, for up to an hour.
 
 Each TLS connection costs about 40 KB of RAM, so the design keeps at most two open at once (Gmail plus one of Claude or the relay), `claude_api` serializes all model calls behind one lock, and one email is processed at a time.
 

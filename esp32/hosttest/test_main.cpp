@@ -1788,6 +1788,11 @@ static void testEcho() {
 
   // ---- health: planned restarts ----
   CHECK(!health::shouldRestart(true, 5 * 60, 12, true));            // never in the first 10 minutes
+  CHECK(health::nearWake(8 * 3600 - 89 * 60, 8 * 3600));             // 06:31 before an 08:00 wake-up
+  CHECK(!health::nearWake(8 * 3600 - 91 * 60, 8 * 3600));            // 06:29: still free to restart
+  CHECK(health::nearWake(8 * 3600 + 74 * 60, 8 * 3600));             // waiting for the phone
+  CHECK(!health::nearWake(8 * 3600 + 76 * 60, 8 * 3600));
+  CHECK(!health::nearWake(100, 0));                                  // no wake-up time
   CHECK(health::shouldRestart(true, 11 * 60, 12, true));            // out of memory, quiet: restart
   CHECK(!health::shouldRestart(true, 3600, 12, false));             // ...but only when quiet
   CHECK(!health::shouldRestart(false, 30 * 3600, 12, true));        // nothing wrong, midday: no

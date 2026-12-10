@@ -10,6 +10,7 @@
 #include <atomic>
 #include <mutex>
 
+#include "briefing.h"
 #include "claude_api.h"
 #include "console.h"
 #include "echo.h"
@@ -22,6 +23,12 @@ namespace health {
 static const long long MIN_UPTIME_S = 10 * 60;      // never restart sooner (no loops)
 static const long long NIGHTLY_AFTER_S = 20 * 3600;  // the nightly restart needs this much uptime
 static const int NIGHTLY_HOUR = 4;                   // 04:00-04:59 local time
+static const long long WAKE_BEFORE_S = 90 * 60;      // no planned restart from 90 minutes before
+static const long long WAKE_AFTER_S = 75 * 60;       // the wake-up time until 75 minutes after it
+
+bool nearWake(long long now, long long wake) {
+  return wake > 0 && now >= wake - WAKE_BEFORE_S && now <= wake + WAKE_AFTER_S;
+}
 
 bool shouldRestart(bool wanted, long long uptimeS, int localHour, bool quiet) {
   if (uptimeS < MIN_UPTIME_S || !quiet) return false;
@@ -51,6 +58,7 @@ size_t largestBlock() { return heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)
 
 static bool quiet(bool outboxEmpty) {
   if (!outboxEmpty || ota::onProbation() || echo::active() || !mail::quiet()) return false;
+  if (briefing::nearWake()) return false;  // a restart now could forget you're home and skip the alarm
   std::unique_lock<std::mutex> busy(claude::lock(), std::try_to_lock);
   return busy.owns_lock();
 }

@@ -8,7 +8,7 @@
 //
 // "Quiet" means: no firmware on probation (a restart would roll it back), Gmail not fetching,
 // drafting or sending and no queued draft jobs, no Discord messages waiting to go out, no wake-up
-// alarm or music in progress, and no Claude call running.
+// alarm or music in progress, not near the wake-up time, and no Claude call running.
 #pragma once
 #include <stddef.h>
 
@@ -19,6 +19,8 @@ namespace health {
 // The decision itself (tested on the PC). uptimeS: seconds since boot; localHour: 0-23.
 // wanted: a module ran out of memory. Never within the first 10 minutes (no restart loops).
 bool shouldRestart(bool wanted, long long uptimeS, int localHour, bool quiet);
+// From 90 minutes before the wake-up time to 75 minutes after it: no planned restart then.
+bool nearWake(long long now, long long wake);
 
 #ifdef ARDUINO
 // Any task: ask for a restart at the next quiet moment.

@@ -30,6 +30,9 @@ void request(long seq);
 void requestRefresh();
 // The briefing now, with the Echo's wake-up alarm if you're home (ECHO ALARM over USB).
 void requestAlarm();
+// Close to the wake-up time (or a wake-up alarm waiting for your phone): health.cpp doesn't
+// restart the board then.
+bool nearWake();
 // Events (all calendars) starting between from and to, from the copy in RAM (any task).
 std::vector<cal::Event> eventsBetween(long long from, long long to);
 

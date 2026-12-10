@@ -12,6 +12,8 @@
 
 #include "budget.h"
 #include "echo.h"
+#include "health.h"
+#include "home.h"
 #include "cal.h"
 #include "certs.h"
 #include "claude_api.h"
@@ -32,6 +34,13 @@ static const long long RETRY_S = 20 * 60;           // after a failure
 static const long long LIST_S = 6 * 3600;           // re-list the calendars this often (new ones appear)
 static const long long FRESH_FOR_BRIEF_S = 3600;    // read again before a briefing if older
 static const long long LATE_S = 4 * 3600;           // a missed briefing is still sent this late
+static const long long PENDING_S = 60 * 60;         // phone not seen at wake-up: wait this long for it
+
+// The wake-up alarm when your phone wasn't seen at the wake-up time (asleep, or the board had just
+// started): it plays as soon as the phone is seen, for up to PENDING_S. Guarded by mu.
+static std::string pendingDay;
+static std::vector<echo::Part> pendingParts;
+static long long pendingUntil = 0;
 static const int DAYS_AHEAD = 15;
 static const int NOTE_DAYS = 14;
 static const size_t NOTE_MAX = 3000;
@@ -436,12 +445,66 @@ static void send(long seq, bool manual, void (*freeLink)(), bool alarm) {
   if (!spoken.empty()) say.push_back({"el", echo::speakable(spoken)});
   else say = echo::wakeParts(now, b.today.size());
   bool ring = alarm && echo::alarmWanted();
+  bool wait = alarm && !ring && echo::enabled() && !say.empty();
+  if (wait) {
+    {
+      std::lock_guard<std::mutex> l(mu);
+      pendingDay = std::to_string(ymd(now));
+      pendingParts = say;
+      pendingUntil = now + PENDING_S;
+    }
+    home::lookNow();
+    lines.push_back("(Your phone wasn't seen on the Wi-Fi just now. The Echo plays the wake-up alarm as soon as "
+                    "it is, for up to an hour.)");
+  }
   std::vector<relayproto::Button> buttons;
   if (ring) buttons.push_back({"up:" + std::to_string(ymd(now)), "I'm up", "success"});
   relay::notify(id, "Good morning: " + b.day, lines, buttons, extra);
   if (ring) echo::startAlarm(std::to_string(ymd(now)), say);
   else if (manual) echo::say("briefing", say);  // asked for while home: read it out too
   console::emit("{\"evt\":\"briefing\",\"lines\":" + std::to_string(lines.size()) + "}");
+}
+
+// The waiting wake-up alarm: play it once the phone is seen (or give up after PENDING_S).
+static void firePending(long long now) {
+  std::string day;
+  std::vector<echo::Part> parts;
+  {
+    std::lock_guard<std::mutex> l(mu);
+    if (!pendingUntil) return;
+    if (now > pendingUntil) {
+      pendingUntil = 0;
+      pendingParts.clear();
+      return;
+    }
+  }
+  if (!echo::alarmWanted()) return;
+  {
+    std::lock_guard<std::mutex> l(mu);
+    if (!pendingUntil) return;
+    day = pendingDay;
+    parts.swap(pendingParts);
+    pendingUntil = 0;
+  }
+  relayproto::Extra extra;
+  extra.color = "blue";
+  relay::notify("w" + day, "Wake-up alarm",
+                {"Your phone is on the Wi-Fi now, so the Echo is playing the wake-up alarm."},
+                {{"up:" + day, "I'm up", "success"}}, extra);
+  echo::startAlarm(day, parts);
+}
+
+bool nearWake() {
+  long long now = time(nullptr);
+  if (now < 1700000000) return false;
+  Times t = times();
+  if (t.off) return false;
+  long long today = cal::dayStart(now);
+  std::lock_guard<std::mutex> l(mu);
+  if (pendingUntil) return true;
+  for (long long d : {today, cal::nextDay(today)})
+    if (health::nearWake(now, cal::wakeTime(d, events, t.defaultMin, t.leadMin, t.earliestMin))) return true;
+  return false;
 }
 
 void tick(void (*freeLink)()) {
@@ -458,6 +521,7 @@ void tick(void (*freeLink)()) {
   }
   if (!timeOk()) return;
   long long now = time(nullptr);
+  firePending(now);
   bool on = calendarOn();
   if (!on) {
     std::lock_guard<std::mutex> l(mu);
@@ -493,8 +557,13 @@ void tick(void (*freeLink)()) {
     std::lock_guard<std::mutex> l(mu);
     wake = cal::wakeTime(today, events, t.defaultMin, t.leadMin, t.earliestMin);
   }
-  if (now < wake || now > wake + LATE_S) return;
   long day = ymd(today + 12 * 3600);
+  static long lookedDay = 0;
+  if (now >= wake - 5 * 60 && now < wake && lookedDay != day) {  // a fresh look for the phone first
+    lookedDay = day;
+    home::lookNow();
+  }
+  if (now < wake || now > wake + LATE_S) return;
   Preferences p;
   if (!p.begin(NS, false)) return;
   long last = (long)p.getInt("day", 0);

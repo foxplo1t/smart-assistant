@@ -29,6 +29,9 @@ void begin();
 bool atHome();
 // Set up (phone_mac given)?
 bool enabled();
+// Look for the phone at the next check (within a minute), with a full sweep if it isn't where it
+// was last seen. Before the wake-up alarm.
+void lookNow();
 // HOME DEBUG [ip] over USB: the board's ARP table, before and after asking `ip`.
 std::string debug(const std::string& ipText);
 // Shared with the Wi-Fi watch (guard.h). Addresses in network byte order.

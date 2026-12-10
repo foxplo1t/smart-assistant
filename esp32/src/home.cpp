@@ -6,6 +6,7 @@
 #ifdef ARDUINO
 #include <Arduino.h>
 #include <WiFi.h>
+#include <esp_attr.h>
 #include <time.h>
 
 #include <atomic>
@@ -52,6 +53,13 @@ static const long long LOST_AFTER_S = 3 * 60;  // not at its address for this lo
 static std::mutex mu;  // guards the fields below
 static long long seenAt = 0, startedAt = 0, sweptAt = 0;
 static uint32_t phoneIp = 0;  // network byte order, as in ip4_addr_t; 0 = not known
+// The last sign of the phone survives a software restart (RTC memory), so a planned restart
+// doesn't make you "away" until the next sweep finds a sleeping phone.
+static const uint32_t RTC_MAGIC = 0x484f4d45;  // "HOME"
+RTC_NOINIT_ATTR static uint32_t rtcMagic;
+RTC_NOINIT_ATTR static long long rtcSeen;
+RTC_NOINIT_ATTR static uint32_t rtcIp;
+static std::atomic<bool> wantLook{false};  // lookNow(): sweep at the next check
 static std::atomic<bool> started{false};
 
 static bool macSetting(uint8_t mac[6]) { return parseMac(store::getSetting("phone_mac"), mac); }
@@ -168,6 +176,10 @@ static void task(void*) {
   {
     std::lock_guard<std::mutex> l(mu);
     startedAt = time(nullptr);
+    if (rtcMagic == RTC_MAGIC && rtcSeen > 1700000000) {
+      seenAt = rtcSeen;
+      phoneIp = rtcIp;
+    }
   }
   for (;;) {
     uint8_t mac[6];
@@ -185,12 +197,12 @@ static void task(void*) {
       seen = seenAt;
       lastSweep = (uint32_t)sweptAt;
     }
-    bool found = false;
+    bool found = false, look = wantLook.exchange(false);
     uint32_t at = inTable(mac);  // already in the table: try that address first
     if (!at) at = ip;
     if (at && knock(at, mac)) {
       found = true;
-    } else if ((seen == 0 || now - seen > LOST_AFTER_S) && now - (long long)lastSweep > SWEEP_EVERY_S) {
+    } else if (look || ((seen == 0 || now - seen > LOST_AFTER_S) && now - (long long)lastSweep > SWEEP_EVERY_S)) {
       {
         std::lock_guard<std::mutex> l(mu);
         sweptAt = now;
@@ -202,6 +214,9 @@ static void task(void*) {
       std::lock_guard<std::mutex> l(mu);
       bool wasAway = seenAt == 0 || time(nullptr) - seenAt >= AWAY_AFTER_S;
       seenAt = time(nullptr);
+      rtcSeen = seenAt;
+      rtcIp = at;
+      rtcMagic = RTC_MAGIC;
       if (phoneIp != at) {
         phoneIp = at;
         console::emit("{\"evt\":\"home\",\"phone_ip\":\"" + std::string(toIp(at).toString().c_str()) + "\"}");
@@ -258,6 +273,8 @@ std::string debug(const std::string& ipText) {
   }
   return s + "}";
 }
+
+void lookNow() { wantLook = true; }
 
 void begin() {
   if (started.exchange(true)) return;
