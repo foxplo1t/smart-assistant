@@ -8,7 +8,7 @@ The system has three places where code runs:
 
 | Component | Runs on | Language | Always on |
 |---|---|---|---|
-| Mail board firmware | ESP32-C6 (16 MB flash, no PSRAM, about 300 KB free RAM) | C++ (Arduino core, PlatformIO) | Yes |
+| Mail board firmware | ESP32-C6 (512 KB RAM, no PSRAM, about 172 KB free while running; 16 MB flash) | C++ (Arduino core, PlatformIO) | Yes |
 | Discord relay | Shared PHP 8.3 hosting behind a Cloudflare Tunnel | PHP | Request-driven plus a 1-minute cron job |
 | PC tools | Windows PC | Python | No: only when the PC is on |
 
@@ -111,7 +111,7 @@ flowchart TB
     Store --> Vault
 ```
 
-Memory is the main constraint on this chip. Over many hours of TLS connections and large replies the heap fragments, until a calendar reply no longer fits in one free block. When that happens the work is put back rather than dropped, the waiting calendar checks are sealed into flash, and `health.cpp` restarts the board at the next quiet moment (no firmware on probation, no mail being drafted or sent, no Discord messages queued, no wake-up in progress, nothing within 90 minutes before or 75 minutes after the wake-up time, no model call running). The board also restarts once a night after a day of uptime, and `esp status` reports the largest free block. When reading the department site runs out of memory, the site is left alone for 6, then 12, then 24 hours; that back-off is kept in RTC memory across the restart, so the board can't fall into a read, run out, restart loop. The last sign of the owner's phone is kept there too, so a restart doesn't make the board think they're away.
+Memory is the main constraint on this chip. Over many hours of TLS connections and large replies the heap fragments, until a calendar reply no longer fits in one free block. When that happens the work is put back rather than dropped, the waiting calendar checks are sealed into flash, and `health.cpp` restarts the board at the next quiet moment (no firmware on probation, no mail being drafted or sent, no Discord messages queued, no wake-up in progress, nothing within 90 minutes before or 75 minutes after the wake-up time, no model call running). The board also restarts once a night after a day of uptime, and `esp status` reports the largest free block. When reading the department site runs out of memory, the site is left alone for 6, then 12, then 24 hours; that back-off is kept in RTC memory across the restart, so the board can't fall into a read, run out, restart loop. The last sign of the owner's phone is kept there too, so a restart doesn't make the board think they're away. A read asked for by hand (`esp news poll`) ignores the back-off. Replies that are known to be large, such as the 35 KB exam list, set aside their buffer in one piece before the TLS connection opens, since the handshake splits up the largest free block. Measured RAM, stack and flash figures are in [resources.md](resources.md).
 
 At the wake-up time the board first looks for the phone afresh. If the phone still isn't seen, the briefing goes to Discord and the alarm waits: it plays as soon as the phone is seen, for up to an hour.
 

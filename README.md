@@ -6,7 +6,7 @@ The PC is optional. When it is on, a second component phones the user when a Cla
 
 | | |
 |---|---|
-| Hardware | ESP32-C6, 16 MB flash, no PSRAM (about 300 KB of usable RAM), about 0.5 W |
+| Hardware | ESP32-C6, 512 KB RAM and no PSRAM (about 172 KB free while running), 16 MB flash, about 0.5 W |
 | Firmware | C++17 on the Arduino core, PlatformIO, about 10,000 lines |
 | Relay | PHP 8.3 on shared hosting, behind a Cloudflare Tunnel |
 | PC tools | Python 3 (FastAPI, Telnyx / Twilio, faster-whisper) |
@@ -89,9 +89,18 @@ Each of these is explained, with the alternatives considered, in [docs/design-de
 - **Testable firmware.** Parsing, recurrence rules, time zones, request building and decision logic are plain C++ compiled and tested on the PC, so the board needs only integration testing.
 - **Practical presence detection.** A sleeping iPhone ignores broadcast ARP, so the board sends ARP requests straight to the phone's MAC address, which the access point holds until the phone wakes.
 
-## Cost
+## Cost and resource use
 
-Typical spend is about USD 0.10 per day. A daily cap in firmware, kept in flash, and a separate API workspace with a monthly limit bound it. Before publication, a token-cost review covered prompt caching, batching, input and output bounds, and model choice. It found no change that would lower cost without lowering quality. The full breakdown of every model call is in [docs/cost.md](docs/cost.md).
+| | Measured or estimated | Details |
+|---|---|---|
+| Claude API | About $1.80 a month ($0.06 a day); capped at $0.50 a day in firmware | [docs/cost.md](docs/cost.md) |
+| Other services | $0: Azure Speech, Voice Monkey, Discord, Cloudflare, iCloud and Gmail on free plans; the relay on existing hosting | [docs/cost.md](docs/cost.md#other-services) |
+| Electricity | About 0.5 W, €0.80 a year (estimate) | [docs/resources.md](docs/resources.md#power) |
+| RAM | 512 KB; 171 to 173 KB free when idle, largest block 112 to 131 KB | [docs/resources.md](docs/resources.md#ram) |
+| Flash | Firmware 1.92 MB of a 6.25 MB slot (31%), two slots for safe updates, 3.4 MB of files | [docs/resources.md](docs/resources.md#flash-16-mb) |
+| Network | About 9 MB a day (estimate) | [docs/resources.md](docs/resources.md#network) |
+
+Every model call was measured with the API's token counter on the exact requests the firmware builds; the cost of each one, typical and at its limits, is in [docs/cost.md](docs/cost.md). A token-cost review covered prompt caching, batching, input and output bounds and model choice, and found no change that would lower cost without lowering quality.
 
 ## Security
 
@@ -123,7 +132,7 @@ local_stt.py             call-me: local Whisper fallback for speech recognition
 profile_build.py         One-off generation of the owner's writing profile
 timetable.py             Imports the semester timetable into the calendar (format: timetable.example.json)
 tests/                   Simulated end-to-end tests (no real calls or messages)
-docs/                    Architecture, design decisions, cost, security, development log
+docs/                    Architecture, design decisions, cost, resource use, security, development log
 ```
 
 ## Building and testing
@@ -171,7 +180,8 @@ Relay setup, including the Discord application and the Cloudflare Tunnel, is des
 | [docs/architecture.md](docs/architecture.md) | Components, data flows and sequence diagrams |
 | [docs/design-decisions.md](docs/design-decisions.md) | Each design decision with its reasoning and rejected alternatives |
 | [docs/security.md](docs/security.md) | Assets, trust boundaries, threats and known limitations |
-| [docs/cost.md](docs/cost.md) | Every model call, its bounds, and the cost review |
+| [docs/cost.md](docs/cost.md) | Price list: every service and model call, measured per call and per month, and the cost review |
+| [docs/resources.md](docs/resources.md) | RAM, task stacks, flash partitions, stored files, network data, power and outside quotas |
 | [docs/call-me.md](docs/call-me.md) | The PC phone-call component for Claude Code |
 | [relay/README.md](relay/README.md) | Relay setup and the board-relay protocol |
 | [docs/development-log.md](docs/development-log.md) | The chronological build log |
