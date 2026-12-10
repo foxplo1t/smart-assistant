@@ -54,6 +54,11 @@ static void testDecodeHeader() {
   CHECK_EQ(decodeHeader("Hello world"), "Hello world");
   CHECK_EQ(decodeHeader("=?UTF-8?B?zprOsc67zrfOvM6tz4HOsQ==?="), KALIMERA);
   CHECK_EQ(decodeHeader("=?utf-8?b?zprOsc67zrfOvM6tz4HOsQ==?="), KALIMERA);
+  // One letter split between two encoded words (mailers cut long subjects by bytes).
+  CHECK_EQ(decodeHeader("=?UTF-8?B?zprO?=\r\n =?UTF-8?B?sQ==?= x"), "\xCE\x9A\xCE\xB1 x");
+  CHECK_EQ(decodeHeader("=?UTF-8?Q?=CE=9A=CE?= =?utf-8?Q?=B1?="), "\xCE\x9A\xCE\xB1");
+  // Different charsets next to each other are still converted one by one.
+  CHECK_EQ(decodeHeader("=?iso-8859-7?Q?=CA?= =?UTF-8?B?zrE=?="), "\xCE\x9A\xCE\xB1");
   CHECK_EQ(decodeHeader("=?iso-8859-7?Q?=CA=E1=EB=E7=EC=DD=F1=E1?="), KALIMERA);
   // Ραντεβού in Windows-1253
   CHECK_EQ(decodeHeader("=?windows-1253?Q?=D1=E1=ED=F4=E5=E2=EF=FD?="),
@@ -1186,6 +1191,15 @@ static void testCal() {
   CHECK(q.find("<c:time-range start=\"20261207T220000Z\" end=\"20261209T220000Z\"/>") != std::string::npos);
   CHECK(cal::calendarsQuery().find("supported-calendar-component-set") != std::string::npos);
 
+  // ---- a weekly event written in UTC keeps its UTC time across the October change ----
+  std::string utcWeekly =
+      "BEGIN:VEVENT\r\nUID:u1\r\nDTSTART:20261020T070000Z\r\nDTEND:20261020T080000Z\r\n"
+      "RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Standup\r\nEND:VEVENT\r\n"
+      "BEGIN:VEVENT\r\nUID:u1\r\nRECURRENCE-ID:20261027T070000Z\r\nDTSTART:20261027T070000Z\r\n"
+      "SUMMARY:Standup\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n";
+  auto uw = eventsIn(utcWeekly, W(2026, 10, 1), W(2026, 11, 30));
+  CHECK_EQ(starts(uw), std::to_string(U(2026, 10, 20, 7)) + "," + std::to_string(U(2026, 11, 3, 7)));
+
   // ---- weather ----
   std::string wx =
       "{\"latitude\":37.98,\"daily_units\":{},\"daily\":{\"time\":[\"2026-12-08\"],\"weather_code\":[61],"
@@ -1714,6 +1728,8 @@ static void testNews() {
   CHECK(news::isoTime("2026-01-19T09:00:00+02:00") == W(2026, 1, 19, 9));
   CHECK(news::isoTime("2026-07-01T09:00:00+03:00") == S(2026, 7, 1, 9));
   CHECK(news::isoTime("2026-01-19T07:00:00Z") == W(2026, 1, 19, 9));
+  CHECK(news::isoTime("2026-01-19T07:00:00.250Z") == W(2026, 1, 19, 9));  // fractions of a second
+  CHECK(news::isoTime("2026-01-19T09:00:00.5+02:00") == W(2026, 1, 19, 9));
   CHECK(news::isoTime("2026-01-19T09:00") == W(2026, 1, 19, 9));  // no zone: Greek time
   CHECK(news::isoTime("2026-02-30T09:00:00+02:00") == 0 && news::isoTime("soon") == 0);
 }

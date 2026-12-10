@@ -156,6 +156,7 @@ static std::string crashLine;
 
 void setup() {
   crashLine = crash::begin(resetReason());  // first: reads what the tasks were doing before the reset
+  health::begin();                           // and why, if the restart was a planned one
   // The clock survives a software restart (update, crash) but the zone doesn't, and
   // ensureTime() skips configTzTime() when the clock is already set: without this, local
   // times (summaries, the daily budget, the briefing) run on UTC after every update.

@@ -428,14 +428,19 @@ void parseIcs(const std::string& ics, long long from, long long to, const std::s
           i = c + 1;
         }
       }
-    DT local = asLocal(start);
+    // A start written in UTC (ending in Z) repeats at the same UTC time, so across a
+    // summer-time change it moves by an hour on the wall clock, as on the phone (RFC 5545).
+    const bool utcRule = start.utc && !start.date;
+    DT local = utcRule ? start : asLocal(start);
     long long lastDay = daysFromCivil(1970, 1, 1) + (to + 86400 * 2) / 86400;
     long n = 0;
     eachDay(rule, local.days(), lastDay, [&](long long day) {
       int y, m, d;
       civilFromDays(day, y, m, d);
       Event o = e;
-      o.start = local.date ? localEpoch(y, m, d, 0, 0, 0) : localEpoch(y, m, d, local.h, local.mi, local.s);
+      o.start = utcRule      ? day * 86400 + local.h * 3600LL + local.mi * 60 + local.s
+                : local.date ? localEpoch(y, m, d, 0, 0, 0)
+                             : localEpoch(y, m, d, local.h, local.mi, local.s);
       if (rule.until && o.start > rule.until) return false;
       if (rule.count && n >= rule.count) return false;
       n++;

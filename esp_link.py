@@ -36,8 +36,6 @@
                                     check a made-up university email (from test@ihu.gr), as if it came in
   python manage.py esp school personal "SUBJECT" "TEXT"
                                     check a made-up personal email (a booking, an appointment) for Σπίτι/Εργασία
-  python manage.py esp school personal "SUBJECT" "TEXT"
-                                    check a made-up personal email (a booking, an appointment) for Σπίτι/Εργασία
   python manage.py esp school apply|skip|undo ID
                                     the same as the Discord buttons
   python manage.py esp say "TEXT"   say it on the Echo now, in the Greek voice (to try the Echo set-up)
@@ -571,7 +569,7 @@ def cmd_status(board):
         line += " (a clean restart is waiting for a quiet moment)"
     out(line)
     if ev.get("planned_restart"):
-        out(f"          last planned restart: {ev['planned_restart']}")
+        out(f"          this boot was a planned restart: {ev['planned_restart']}")
     if ev.get("reset") is not None:
         why = {"crash": "a CRASH", "watchdog": "a WATCHDOG reset", "brownout": "a power dip (brownout)",
                "power_on": "power on / flashing", "restart": "a restart command", "reset_button": "the reset button"}
@@ -841,10 +839,10 @@ def cmd_profile(board, args):
 
 
 def without_schedule(text):
-    """The notes without their "## My schedule" section (up to the next ## heading)."""
+    """The notes without their "## My schedule" section (up to the next # or ## heading)."""
     lines, outl, skipping = text.splitlines(keepends=True), [], False
     for line in lines:
-        if line.startswith("## "):
+        if line.startswith(("# ", "## ")):
             skipping = line.strip().startswith(SCHEDULE_HEADING)
         if not skipping:
             outl.append(line)

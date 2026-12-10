@@ -44,8 +44,19 @@ RTC_NOINIT_ATTR static uint32_t lastMagic;
 RTC_NOINIT_ATTR static char lastWhy[64];
 
 static std::mutex mu;
+static std::string bootWhy;  // why this boot's restart was planned; "" = it wasn't
 static std::string wantWhy;  // "" = not asked for
 static std::atomic<bool> wanted{false};
+
+void begin() {
+  // Read once, then cleared: a later crash, restart command or power cut isn't a planned
+  // restart, so the reason must not stick to the boots after it.
+  if (lastMagic == MAGIC) {
+    lastWhy[sizeof(lastWhy) - 1] = 0;
+    bootWhy = lastWhy;
+  }
+  lastMagic = 0;
+}
 
 void requestRestart(const char* why) {
   std::lock_guard<std::mutex> l(mu);
@@ -90,10 +101,7 @@ void tick(bool outboxEmpty, void (*beforeRestart)()) {
 
 std::string statusFields() {
   std::string s = ",\"heap_block\":" + std::to_string(largestBlock());
-  if (lastMagic == MAGIC) {
-    lastWhy[sizeof(lastWhy) - 1] = 0;
-    s += ",\"planned_restart\":\"" + std::string(lastWhy) + "\"";
-  }
+  if (!bootWhy.empty()) s += ",\"planned_restart\":\"" + bootWhy + "\"";
   if (wanted) s += ",\"restart_wanted\":true";
   return s;
 }

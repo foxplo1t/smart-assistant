@@ -23,6 +23,8 @@ bool shouldRestart(bool wanted, long long uptimeS, int localHour, bool quiet);
 bool nearWake(long long now, long long wake);
 
 #ifdef ARDUINO
+// Setup, once: reads why the board restarted, if it was a planned restart.
+void begin();
 // Any task: ask for a restart at the next quiet moment.
 void requestRestart(const char* why);
 // Relay task, once per loop: restarts the board when it should and may. outboxEmpty: no Discord

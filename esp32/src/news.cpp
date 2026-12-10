@@ -252,6 +252,10 @@ long long isoTime(const std::string& s) {
   if (s.size() >= 19 && s[16] == ':') {
     sec = atoi(s.substr(17, 2).c_str());
     z = 19;
+    if (z < s.size() && s[z] == '.') {  // fractions of a second: 09:00:00.000Z
+      z++;
+      while (z < s.size() && isdigit((unsigned char)s[z])) z++;
+    }
   }
   if (!cal::validDate(y, mo, d) || h > 23 || mi > 59 || sec > 59) return 0;
   if (z >= s.size()) return cal::fromLocal(y, mo, d, h, mi) + sec;

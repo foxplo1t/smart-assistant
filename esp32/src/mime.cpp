@@ -160,41 +160,52 @@ static std::string singleLine(const std::string& s) {
   return out;
 }
 
-// Try to decode an encoded word starting at s[i] ("=?"). On success sets `out`
-// and `end` (index just past "?=").
-static bool encodedWord(const std::string& s, size_t i, std::string& out, size_t& end) {
+// Try to decode an encoded word starting at s[i] ("=?"). On success sets its raw bytes,
+// its charset and `end` (index just past "?=").
+static bool encodedWord(const std::string& s, size_t i, std::string& bytes, std::string& charset, size_t& end) {
   size_t q1 = s.find('?', i + 2);
   if (q1 == std::string::npos || q1 + 2 >= s.size() || s[q1 + 2] != '?') return false;
   char enc = (char)toupper((unsigned char)s[q1 + 1]);
   if (enc != 'B' && enc != 'Q') return false;
   size_t q2 = s.find("?=", q1 + 3);
   if (q2 == std::string::npos) return false;
-  std::string charset = s.substr(i + 2, q1 - i - 2);
+  charset = s.substr(i + 2, q1 - i - 2);
   size_t star = charset.find('*');  // RFC 2231 language suffix
   if (star != std::string::npos) charset.resize(star);
   if (charset.empty() || charset.find(' ') != std::string::npos) return false;
-  std::string text = s.substr(q1 + 3, q2 - q1 - 3), bytes;
+  std::string text = s.substr(q1 + 3, q2 - q1 - 3);
   if (enc == 'B') {
     if (!base64Decode(text, bytes)) return false;
   } else {
     bytes = qDecode(text);
   }
-  out = toUtf8(bytes, charset);
   end = q2 + 2;
   return true;
 }
 
 std::string decodeHeader(const std::string& raw) {
   std::string s = unfold(raw), result, pendingWs;
+  // Adjacent encoded words in the same charset are joined before converting: mailers split
+  // long subjects by bytes, so one Greek letter can start in one word and end in the next.
+  std::string runBytes, runCharset;
+  auto flush = [&]() {
+    if (!runBytes.empty()) result += toUtf8(runBytes, runCharset);
+    runBytes.clear();
+  };
   bool lastEncoded = false;
   size_t i = 0;
   while (i < s.size()) {
-    std::string word;
+    std::string bytes, charset;
     size_t end;
-    if (s.compare(i, 2, "=?") == 0 && encodedWord(s, i, word, end)) {
-      if (!lastEncoded) result += pendingWs;  // spaces between two encoded words vanish
+    if (s.compare(i, 2, "=?") == 0 && encodedWord(s, i, bytes, charset, end)) {
+      if (!lastEncoded) {
+        result += pendingWs;
+      } else if (lower(charset) != lower(runCharset)) {
+        flush();  // spaces between two encoded words vanish
+      }
       pendingWs.clear();
-      result += word;
+      runCharset = charset;
+      runBytes += bytes;
       lastEncoded = true;
       i = end;
       continue;
@@ -205,12 +216,14 @@ std::string decodeHeader(const std::string& raw) {
       i++;
       continue;
     }
+    flush();
     result += pendingWs;
     pendingWs.clear();
     lastEncoded = false;
     while (i < s.size() && s[i] != ' ' && s[i] != '\t' && s.compare(i, 2, "=?") != 0) result += s[i++];
-    if (i < s.size() && s.compare(i, 2, "=?") == 0 && !encodedWord(s, i, word, end)) result += s[i++];
+    if (i < s.size() && s.compare(i, 2, "=?") == 0 && !encodedWord(s, i, bytes, charset, end)) result += s[i++];
   }
+  flush();
   return singleLine(sanitizeUtf8(result));
 }
 
