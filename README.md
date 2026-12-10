@@ -19,7 +19,7 @@ The PC is optional. When it is on, a second component phones the user when a Cla
 - Receives mail by IMAP IDLE push, with no polling and no cost while the inbox is quiet.
 - Handles up to three Gmail accounts: the main one by push, the others checked every five minutes over the same single connection, with sorting, alerts, drafts and Send working the same in each.
 - Filters newsletters, bulk mail and promotions in code, and classifies the rest with Haiku as urgent, needs reply, FYI or noise.
-- Writes reply drafts with Sonnet in the sender's language (Greek or English), using the conversation history and the owner's writing style, and saves them to Gmail Drafts.
+- Writes a reply draft with Sonnet only when the owner presses Draft reply on Discord, with optional context typed in a box, in the sender's language (Greek or English), using the conversation history and the owner's writing style, and saves it to Gmail Drafts.
 - Sends a draft only after two presses on Discord, and only if the draft in Gmail is unchanged.
 - Posts a digest at 09:00 and 18:00.
 
@@ -93,7 +93,7 @@ Each of these is explained, with the alternatives considered, in [docs/design-de
 
 | | Measured or estimated | Details |
 |---|---|---|
-| Claude API | About $1.80 a month ($0.06 a day); capped at $0.50 a day in firmware | [docs/cost.md](docs/cost.md) |
+| Claude API | About $1.45 a month ($0.05 a day); capped at $0.50 a day in firmware | [docs/cost.md](docs/cost.md) |
 | Other services | $0: Azure Speech, Voice Monkey, Discord, Cloudflare, iCloud and Gmail on free plans; the relay on existing hosting | [docs/cost.md](docs/cost.md#other-services) |
 | Electricity | About 0.5 W, €0.80 a year (estimate) | [docs/resources.md](docs/resources.md#power) |
 | RAM | 512 KB; 171 to 173 KB free when idle, largest block 112 to 131 KB | [docs/resources.md](docs/resources.md#ram) |

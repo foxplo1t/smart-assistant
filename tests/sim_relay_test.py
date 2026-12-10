@@ -488,6 +488,25 @@ def test_text_box(r, d):
     ev = drain(r)
     assert len(ev) == 1 and ev[0]["type"] == "text" and ev[0]["text"] == "Make it shorter\nplease", ev
 
+    # Another box still needs text.
+    st, j = interaction(r, {"type": 5, "user": {"id": OWNER}, "data": {"custom_id": "ask:edit:42", "components": [
+        {"type": 1, "components": [{"type": 4, "custom_id": "text", "value": "  "}]}]}})
+    assert "Nothing to send" in j["data"]["content"] and drain(r) == [], j
+
+
+def test_draft_box_is_optional(r, d):
+    drain(r)
+    st, j = press(r, "ask:draft:42")
+    field = j["data"]["components"][0]["components"][0]
+    assert j["type"] == 9 and field["required"] is False and "optional" in field["label"].lower(), j
+    assert "min_length" not in field and field.get("placeholder"), field
+    # Left empty: the board still gets the press and writes the draft from the email alone.
+    st, j = interaction(r, {"type": 5, "user": {"id": OWNER}, "data": {"custom_id": "ask:draft:42", "components": [
+        {"type": 1, "components": [{"type": 4, "custom_id": "text", "value": ""}]}]}})
+    assert st == 200 and j["data"]["flags"] == 64, j
+    ev = drain(r)
+    assert len(ev) == 1 and ev[0]["type"] == "text" and ev[0]["id"] == "ask:draft:42" and ev[0]["text"] == "", ev
+
 
 def test_slash_commands(r, d):
     drain(r)

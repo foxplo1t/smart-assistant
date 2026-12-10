@@ -743,13 +743,17 @@ function handle_discord(): never
         if (str_starts_with($cid, 'ask:')) {
             // Open a text box; its answer arrives as a modal submit (type 5).
             $label = (string)(find_component($i['message']['components'] ?? null, $cid)['label'] ?? 'Your text');
+            // A reply draft: the context is optional; left empty, the draft is written from the email alone.
+            $draft = str_starts_with($cid, 'ask:draft:');
+            $box = ['type' => 4, 'custom_id' => 'text', 'style' => 2, 'max_length' => 2000];
+            $box += $draft
+                ? ['label' => 'Context (optional)', 'required' => false,
+                   'placeholder' => 'What to say, facts to include, tone. Leave empty to draft from the email alone.']
+                : ['label' => 'Text', 'min_length' => 1, 'required' => true];
             reply(200, ['type' => 9, 'data' => [
                 'custom_id' => $cid,
                 'title' => cut(one_line($label), 40),
-                'components' => [['type' => 1, 'components' => [[
-                    'type' => 4, 'custom_id' => 'text', 'label' => 'Text', 'style' => 2,
-                    'min_length' => 1, 'max_length' => 2000, 'required' => true,
-                ]]]],
+                'components' => [['type' => 1, 'components' => [$box]]],
             ]]);
         }
         if (!enqueue($iid, ['type' => 'button', 'id' => $cid, 'msg' => (string)($i['message']['id'] ?? '')])) {
@@ -761,7 +765,7 @@ function handle_discord(): never
     if ($type === 5) {  // text box submitted
         $cid = (string)($data['custom_id'] ?? '');
         $text = (string)(find_component($data['components'] ?? null, 'text')['value'] ?? '');
-        if (!preg_match(BUTTON_ID, $cid) || trim($text) === '') {
+        if (!preg_match(BUTTON_ID, $cid) || (trim($text) === '' && !str_starts_with($cid, 'ask:draft:'))) {
             ephemeral('Nothing to send.');
         }
         if (!enqueue($iid, ['type' => 'text', 'id' => $cid, 'text' => cut(clean($text), 2000)])) {

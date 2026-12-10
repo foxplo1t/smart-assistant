@@ -140,7 +140,7 @@ A desktop PC left on for the same work would use about 50 to 100 W, 100 to 200 t
 
 | Service | Limit | Use |
 |---|---|---|
-| Claude API | $0.50 a day in firmware, about $10 a month on the workspace | About $0.06 a day ([cost.md](cost.md)) |
+| Claude API | $0.50 a day in firmware, about $10 a month on the workspace | About $0.05 a day ([cost.md](cost.md)) |
 | Azure Speech free tier | 500,000 characters a month | About 100,000 |
 | Voice Monkey free plan | 200 requests a month | About 120 to 200: close to the limit ([cost.md](cost.md#voice-monkeys-free-limit)) |
 | Gmail IMAP | 15 simultaneous connections per account, IDLE up to 29 minutes | 1 connection; IDLE renewed every 10 minutes |

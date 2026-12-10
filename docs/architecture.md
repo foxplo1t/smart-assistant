@@ -128,10 +128,11 @@ flowchart TD
     C -->|"everything else"| F["Haiku 5.5<br/>effort low, JSON schema, 400 tokens max"]
     F --> G{"Category"}
     G -->|"urgent"| E
-    G -->|"needs reply"| H["Sonnet 5.5 writes a draft<br/>saved to Gmail Drafts via IMAP APPEND"]
+    G -->|"needs reply"| R["Discord card: Draft reply<br/>(no AI until pressed)"]
+    R -->|"Draft reply, optional context"| H["Sonnet 5.5 writes a draft<br/>saved to Gmail Drafts via IMAP APPEND"]
     G -->|"FYI / noise"| D
     E --> I["Discord alert (pings)<br/>Echo reads it when home, 10:00-22:10"]
-    H --> J["Discord card: Send / Redo with notes / Mute"]
+    H --> J["Discord card: Send / Redo / Mute"]
     J -->|"Send, then Yes, send"| K["SMTP send of that exact draft<br/>after checking it is unchanged"]
     G -->|"has a date in it"| L["Calendar check (section 5)"]
     F -->|"job or paid-work offer"| M["Green Discord card at once:<br/>Job or work offer"]

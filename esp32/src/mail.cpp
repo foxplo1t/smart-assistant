@@ -991,7 +991,7 @@ static bool makeDraft(uint32_t uid, writer::Original o, const std::string& notes
       std::string list;
       for (size_t i = 0; i < holes.size(); i++) list += (i ? ", " : "") + holes[i];
       lines[0] = "Saved in Gmail Drafts, with blanks to fill in: " + list +
-                 ". Fill them in Gmail and send it there, or press Redo with notes and say what to put.";
+                 ". Fill them in Gmail and send it there, or press Redo and say what to put.";
     }
     if (!replaced.empty())
       lines.push_back(replacedDeleted ? "It replaces the earlier draft for this conversation (removed from Drafts)."
@@ -1011,7 +1011,7 @@ static bool makeDraft(uint32_t uid, writer::Original o, const std::string& notes
                       ", so your about-me notes and past emails were left out. Check it says nothing it shouldn't.");
     std::vector<relayproto::Button> buttons;
     if (!token.empty() && holes.empty()) buttons.push_back({"send:" + token, "Send", "primary"});
-    buttons.push_back({"ask:draft:" + u, "Redo with notes", holes.empty() ? "secondary" : "primary"});
+    buttons.push_back({"ask:draft:" + u, "Redo", holes.empty() ? "secondary" : "primary"});
     if (!o.fromAddr.empty()) buttons.push_back({"mute:" + u, "Mute sender", "secondary"});
     if (!token.empty()) buttons.push_back({"skip:" + token, "Don't reply", "secondary"});
     std::string id = !msgId.empty() ? msgId : seq > 0 ? "k" + std::to_string(seq) : "d" + u;
@@ -1023,8 +1023,7 @@ static bool makeDraft(uint32_t uid, writer::Original o, const std::string& notes
   } else if (automatic) {
     // It needs a reply but no draft could be made: say so, with the buttons to try again.
     relay::rememberSender(uid, o.fromAddr);
-    std::vector<relayproto::Button> buttons = {{"draft:" + u, "Draft reply", "primary"},
-                                               {"ask:draft:" + u, "Draft with notes", "secondary"}};
+    std::vector<relayproto::Button> buttons = {{"ask:draft:" + u, "Draft reply", "primary"}};
     if (!o.fromAddr.empty()) buttons.push_back({"mute:" + u, "Mute sender", "secondary"});
     buttons.push_back({"skip:n" + u, "Don't reply", "secondary"});
     relay::notify("n" + u, "Needs a reply", {"No draft was saved: " + mime::truncateUtf8(note, 300)}, buttons,
@@ -1265,7 +1264,7 @@ static void skipJob(const Job& j) {
   relay::edit(sd.msgId, "Not replying",
               {deleted ? "You chose not to answer. The draft was removed from Gmail Drafts."
                        : "You chose not to answer. The draft may still be in Gmail Drafts; delete it there."},
-              "grey", true, {{"draft:" + u, "Draft a reply after all", "secondary"}});
+              "grey", true, {{"ask:draft:" + u, "Draft a reply after all", "secondary"}});
   if (!sd.askId.empty()) relay::edit(sd.askId, "Not sent", {"You chose not to answer."}, "grey", true);
   console::emit("{\"evt\":\"noreply\",\"uid\":" + u + ",\"to\":\"" + mime::jsonEscape(sd.to) +
                 "\",\"deleted\":" + (deleted ? "true" : "false") + "}");
@@ -1392,13 +1391,25 @@ static void handleOne(const Pending& m, bool inPromoTab) {
     }
   }
 
-  // "needs reply": Sonnet drafts an answer right away (never for no-reply senders or yourself).
-  bool drafted = false;
-  if (r.ok && r.category == "needs_reply") {
+  // "needs reply": no draft yet, to save tokens. Discord gets a Draft reply button, which opens a
+  // box for optional context; Sonnet writes the draft only then. Urgent, job and debt emails have
+  // their own alert with the same button. Never for no-reply senders or yourself.
+  const bool drafted = false;
+  if (r.ok && r.category == "needs_reply" && !vip && !muted && !r.job && !r.debt) {
     writer::Original o = original(m, e);
     std::string to;
-    if (writer::replyAddress(o, to) && !writer::looksNoReply(to) && lower(to) != lower(myAddr))
-      drafted = makeDraft(id, o, "", 0, true);
+    if (writer::replyAddress(o, to) && !writer::looksNoReply(to) && lower(to) != lower(myAddr)) {
+      std::string u = std::to_string(id);
+      relay::rememberSender(id, o.fromAddr);
+      std::vector<std::string> lines;
+      if (!r.summary.empty()) lines.push_back(r.summary);
+      lines.push_back("Press Draft reply to have one written; you can add context first, or leave it empty.");
+      relay::notify("n" + u, "Needs a reply", lines,
+                    {{"ask:draft:" + u, "Draft reply", "primary"},
+                     {"mute:" + u, "Mute sender", "secondary"},
+                     {"skip:n" + u, "Don't reply", "secondary"}},
+                    {e.fromName, e.fromAddr, "blue", withAccount({{"Subject", e.subject.empty() ? "(none)" : e.subject}})});
+    }
   }
   if (vip) {
     r.category = "urgent";
@@ -1438,7 +1449,7 @@ static void skipOne(const Pending& m) {
   std::string u = std::to_string(id);
   std::vector<relayproto::Button> buttons;
   if (!e.fromAddr.empty()) {
-    buttons.push_back({"draft:" + u, "Draft reply", "primary"});
+    buttons.push_back({"ask:draft:" + u, "Draft reply", "primary"});
     buttons.push_back({"skip:x" + u, "Don't reply", "secondary"});
   }
   relay::notify("x" + u, "Email skipped",

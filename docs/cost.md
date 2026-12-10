@@ -8,14 +8,14 @@ Prices were checked on 10 December 2026. Token counts were measured with the API
 
 | Item | Monthly cost | Notes |
 |---|---|---|
-| Claude API (board) | about $1.80 typical, at most $10 | Measured per call below; capped at $0.50 a day in firmware and by the workspace's monthly limit |
+| Claude API (board) | about $1.45 typical, at most $10 | Measured per call below; capped at $0.50 a day in firmware and by the workspace's monthly limit |
 | Electricity for the board | about €0.07 (€0.80 a year) | Estimated 0.5 W around the clock, see [resources.md](resources.md#power) |
 | Azure Speech (Greek voice) | $0 | Free tier: 500,000 characters a month; the board uses about 100,000 |
 | Voice Monkey (plays audio on the Echo) | $0 | Free plan: 200 requests a month; see the warning below |
 | Relay hosting | $0 extra | Runs on an existing shared-hosting plan |
 | Cloudflare Tunnel, Discord, Gmail IMAP, iCloud CalDAV, Open-Meteo | $0 | Free |
 | Telnyx phone number (PC call-me, not live yet) | $0 now; $1 a month once live | $1 setup, $1 a month, plus per-minute call charges |
-| **Total today** | **about $1.90 a month** | |
+| **Total today** | **about $1.55 a month** | |
 
 ## Claude API
 
@@ -42,19 +42,19 @@ The firmware charges every call against its daily meter at these prices (`writer
 | Calendar check with a timetable PDF | Sonnet 5.5, thinking on | depends on the PDF, a few thousand per page | up to 16,000 | about $0.05 to $0.18 |
 | About-me notes from 150 sent emails (PC, once) | Sonnet 5.5, thinking on | the 150 emails | up to 16,000 | about $0.10 |
 
-Calls that cost nothing: newsletters, bulk mail, Gmail's Promotions and Social tabs and muted senders are filtered in code and never reach a model; an alarm that repeats reuses the briefing it already has; a department post saved again with the same text is skipped by its hash; a digest with only noise in it is not written.
+Calls that cost nothing: a reply draft until you press Draft reply on Discord (the box for context is optional); newsletters, bulk mail, Gmail's Promotions and Social tabs and muted senders are filtered in code and never reach a model; an alarm that repeats reuses the briefing it already has; a department post saved again with the same text is skipped by its hash; a digest with only noise in it is not written.
 
 ### Monthly estimate
 
 | Job | How often | Monthly cost |
 |---|---|---|
 | Sorting | 400 emails | $0.07 |
-| Drafts | 60, half with the about-me notes | $0.55 |
+| Drafts | Only when Draft reply is pressed (since firmware 0.9.20); 20, half with the about-me notes | $0.18 |
 | Digests | 60 | $0.35 |
 | Briefings | 30 | $0.32 |
 | Calendar checks | 40 emails and posts | $0.38 |
 | Timetable PDFs | 1 or 2 | $0.15 |
-| **Total** | | **about $1.80 a month, or $0.06 a day** |
+| **Total** | | **about $1.45 a month, or $0.05 a day** |
 
 The board's status shows the real figure for the day (`python manage.py esp status`, line "AI today"). A quiet day costs under one cent; a day with several drafts and a timetable PDF can reach $0.20.
 

@@ -323,10 +323,14 @@ static void checkSummary() {
   }
   std::string when = cur % 10 == 1 ? "09:00" : "18:00";
   std::vector<relayproto::Button> buttons;
+  // Newest first: a Draft reply button for each email waiting for an answer (no draft is written
+  // until it's pressed), Redo for one that has a draft already.
   for (auto it = items.rbegin(); it != items.rend() && buttons.size() < REDO_BUTTONS; ++it)
-    if (it->drafted && it->uid)
+    if (it->uid && (it->drafted || it->cat == "needs_reply" || it->cat == "urgent"))
       buttons.push_back({"ask:draft:" + std::to_string(it->uid),
-                         "Redo draft: " + mime::truncateUtf8(it->from.empty() ? "email" : it->from, 60), "secondary"});
+                         std::string(it->drafted ? "Redo draft: " : "Draft reply: ") +
+                             mime::truncateUtf8(it->from.empty() ? "email" : it->from, 60),
+                         "secondary"});
   std::string id = "s" + std::to_string(cur);
   relayproto::Extra extra;
   extra.silent = true;  // twice a day, no ping: urgent mail has its own alert
@@ -440,7 +444,7 @@ static void handleEvent(const relayproto::Event& e) {
     if (alert) {
       std::vector<std::string> lines = {"You chose not to answer this one."};
       if (r == mail::SkipAsk::Queued) lines.push_back("The board's reply draft for it is being removed from Gmail Drafts.");
-      std::vector<relayproto::Button> buttons = {{"draft:" + std::to_string(uid), "Draft a reply after all", "secondary"}};
+      std::vector<relayproto::Button> buttons = {{"ask:draft:" + std::to_string(uid), "Draft a reply after all", "secondary"}};
       if (!lookupSender(uid).empty()) buttons.push_back({"mute:" + std::to_string(uid), "Mute sender", "secondary"});
       relay::edit(arg, "Not replying", lines, "grey", false, buttons);
       note(e, "no reply");
@@ -486,7 +490,8 @@ static void handleEvent(const relayproto::Event& e) {
     return;
   }
 
-  // "Draft reply" (button) and "Draft with notes" / "Redo with notes" (text box).
+  // "Draft reply" and "Redo" open a text box for optional context (ask:draft:, may arrive empty);
+  // a plain draft: button is from older messages.
   bool askDraft = e.type == "text" && e.id.compare(0, 10, "ask:draft:") == 0;
   if ((e.type == "button" && e.id.compare(0, 6, "draft:") == 0) || askDraft) {
     uint32_t uid = (uint32_t)strtoul(e.id.c_str() + (askDraft ? 10 : 6), nullptr, 10);
@@ -780,10 +785,9 @@ void noteEmail(uint32_t uid, const std::string& fromName, const std::string& add
     std::vector<relayproto::Button> buttons;
     if (drafted) {
       lines.push_back("A reply draft is saved in Gmail Drafts.");
-      buttons.push_back({"ask:draft:" + u, "Redo with notes", "secondary"});
+      buttons.push_back({"ask:draft:" + u, "Redo", "secondary"});
     } else if (!addr.empty()) {
-      buttons.push_back({"draft:" + u, "Draft reply", "primary"});
-      buttons.push_back({"ask:draft:" + u, "Draft with notes", "secondary"});
+      buttons.push_back({"ask:draft:" + u, "Draft reply", "primary"});
     }
     if (!addr.empty()) {
       buttons.push_back({"mute:" + u, "Mute sender", "secondary"});
