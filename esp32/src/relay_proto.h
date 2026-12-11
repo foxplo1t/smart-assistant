@@ -16,6 +16,7 @@ std::string signature(const std::string& secret, const std::string& ts, const st
 
 struct Button {
   std::string id, label, style;
+  std::string url = "";  // set: a link button that opens this https address (id and style unused)
 };
 
 // The rest of a Discord embed: the email's sender (author line with their
@@ -29,6 +30,9 @@ struct Extra {
   std::vector<Field> fields;
   std::string quote = "";  // multi-line text shown as a quote under the lines (a reply draft)
   bool silent = false;     // posted without pinging you (summaries)
+  std::string url = "";         // the title links here (https)
+  std::string sourceName = "", sourceUrl = "";  // top line when it isn't an email (a website)
+  std::string time = "";        // "2026-12-11T06:48:00Z": shown as the message's time instead of now
 };
 
 // send.php body. The relay escapes all text, so plain strings are fine here.

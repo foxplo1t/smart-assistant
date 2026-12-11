@@ -405,6 +405,22 @@ static void testRelayProto() {
     CHECK(sv.get("silent") != nullptr);
     CHECK(relayproto::sendBody("s1", "t", {"x"}, {}).find("silent") == std::string::npos);
   }
+  {  // a department post: title link, source line, post time, link button
+    relayproto::Extra x;
+    x.url = "https://www.ict.ihu.gr/p/";
+    x.sourceName = "New on ict.ihu.gr";
+    x.sourceUrl = "https://www.ict.ihu.gr/";
+    x.time = "2026-12-11T06:48:00Z";
+    json::Value v;
+    CHECK(json::parse(relayproto::sendBody("n1-ab", "Post", {"x"}, {{"", "Open the post", "", "https://www.ict.ihu.gr/p/"}}, x), v));
+    CHECK_EQ(v.str("url"), "https://www.ict.ihu.gr/p/");
+    CHECK_EQ(v.str("time"), "2026-12-11T06:48:00Z");
+    CHECK(v.get("source") && v.get("source")->str("name") == "New on ict.ihu.gr");
+    const json::Value* bs = v.get("buttons");
+    CHECK(bs && bs->arr.size() == 1 && bs->arr[0].str("url") == "https://www.ict.ihu.gr/p/" && !bs->arr[0].get("id"));
+    std::string plain = relayproto::sendBody("s1", "t", {"x"}, {});
+    CHECK(plain.find("\"url\"") == std::string::npos && plain.find("source") == std::string::npos);
+  }
   {
     auto b = writer::blanks("Hi,\nYes, [day and time] works. See you at [\xCF\x8E\xCF\x81\xCE\xB1].\n"
                             "[day and time] again, [1], [ ], a[b, link [http://x], end]");
@@ -1724,6 +1740,26 @@ static void testNews() {
     CHECK(exams.size() == 2 && exams[0].subject == "Φυσική Ι" && exams[1].subject == "B");
     CHECK(!news::parseExams("[{\"title\":\"cut", exams));
     CHECK(!news::parseExams("{\"title\":\"not a list\"}", exams));
+  }
+  {  // a post written on the 10th and scheduled for the 11th counts from its publication
+    news::Post sp;
+    sp.date = "2026-12-11T06:30:20";
+    sp.modified = "2026-12-10T18:11:54";
+    CHECK_EQ(news::changedAt(sp), "2026-12-11T06:30:20");
+    sp.modified = "2026-12-11T09:00:00";  // edited after it went up
+    CHECK_EQ(news::changedAt(sp), "2026-12-11T09:00:00");
+  }
+  // Post previews for the Discord card.
+  CHECK_EQ(news::preview("Title here\n\nShort  text\nhere.", "Title here", 280), "Short text here.");
+  CHECK_EQ(news::preview("Some text [\xE2\x80\xA6]", "", 280), "Some text");
+  CHECK_EQ(news::preview("First sentence is here. Second one is longer and goes on and on", "", 40),
+           "First sentence is here.");
+  CHECK_EQ(news::preview("one two three four five six seven eight nine ten", "", 20), "one two three four\xE2\x80\xA6");
+  {
+    std::string g;  // Greek: never cut inside a letter
+    for (int i = 0; i < 60; i++) g += "\xCE\xB1\xCE\xB2 ";
+    std::string pv = news::preview(g, "", 101);
+    CHECK(pv.size() <= 104 && pv.compare(pv.size() - 3, 3, "\xE2\x80\xA6") == 0 && pv[pv.size() - 4] != ' ');
   }
   CHECK(news::isoTime("2026-01-19T09:00:00+02:00") == W(2026, 1, 19, 9));
   CHECK(news::isoTime("2026-07-01T09:00:00+03:00") == S(2026, 7, 1, 9));

@@ -31,12 +31,17 @@ struct Post {
 };
 // The API's list of posts (newest change first). False if it isn't one.
 bool parsePosts(const std::string& json, std::vector<Post>& out);
+// When a post last changed: its last edit, or its publication if later (a scheduled post).
+const std::string& changedAt(const Post& p);
 // content.rendered of one post, from /wp-json/wp/v2/posts/<id>?_fields=content.
 bool parseContent(const std::string& json, std::string& html);
 
 // HTML as plain text: tags gone (paragraphs and line breaks kept as new lines),
 // entities decoded, spaces tidied, at most maxBytes.
 std::string htmlText(const std::string& html, size_t maxBytes);
+// A short preview of a post for its Discord card: one paragraph, without the title repeated at the
+// start or WordPress's "[…]", ended at a full sentence (or a word, with "…") within maxBytes.
+std::string preview(const std::string& text, const std::string& title, size_t maxBytes);
 // The PDF links in a post that are on the department site (at most 2).
 std::vector<std::string> pdfLinks(const std::string& html);
 // Does the post look like it changes the timetable (so its PDF is worth reading)?

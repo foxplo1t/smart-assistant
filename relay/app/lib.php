@@ -181,7 +181,15 @@ function esc(string $s): string
     return (string)preg_replace('/([\\\\*_~`|>#\[\]()<@:\-])/u', '\\\\$1', $s);
 }
 
-const COLORS = ['red' => 0xED4245, 'blue' => 0x5865F2, 'green' => 0x57F287, 'orange' => 0xFAA61A, 'grey' => 0x99AAB5];
+const COLORS = ['red' => 0xED4245, 'blue' => 0x5865F2, 'green' => 0x57F287, 'orange' => 0xFAA61A, 'grey' => 0x99AAB5,
+                'teal' => 0x1ABC9C];
+
+/** An https address Discord can link to (titles, link buttons), or ''. */
+function link_url(mixed $u): string
+{
+    $u = is_string($u) ? trim($u) : '';
+    return strlen($u) <= 512 && preg_match('~^https://[A-Za-z0-9.\-]+(/[^\s<>"]*)?$~', $u) ? $u : '';
+}
 const EMAIL = '/^[^\s@<>(),;:"\[\]\\\\]{1,64}@[A-Za-z0-9.\-]{1,190}\.[A-Za-z0-9\-]{2,63}$/';
 
 /** Default color from the message id: u = urgent alert, s = summary, b = budget, w = watchdog. */
@@ -211,6 +219,9 @@ function embed(array $d, string $id = ''): array
     $title = one_line(is_string($d['title'] ?? null) ? $d['title'] : '');
     if ($title !== '') {
         $e['title'] = cut($title, 250);
+        if (($url = link_url($d['url'] ?? null)) !== '') {
+            $e['url'] = $url;  // the title opens it
+        }
     }
     $desc = '';
     foreach (is_array($d['lines'] ?? null) ? $d['lines'] : [] as $line) {
@@ -260,9 +271,18 @@ function embed(array $d, string $id = ''): array
             $author['icon_url'] = $icon;
         }
         $e['author'] = $author;
+    } elseif (is_array($d['source'] ?? null) && ($name = one_line((string)($d['source']['name'] ?? ''))) !== '') {
+        // Where it came from when it isn't an email (a website): the top line, linked.
+        $e['author'] = ['name' => cut($name, 250)];
+        if (($url = link_url($d['source']['url'] ?? null)) !== '') {
+            $e['author']['url'] = $url;
+        }
     }
     $e['color'] = color_for($id, $d['color'] ?? null);
-    $e['timestamp'] = gmdate('Y-m-d\TH:i:s\Z');
+    // When it happened (a post's publication time), else now.
+    $when = is_string($d['time'] ?? null) && preg_match('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/', $d['time'])
+        ? strtotime($d['time']) : false;
+    $e['timestamp'] = gmdate('Y-m-d\TH:i:s\Z', $when !== false && $when <= time() + 300 ? $when : time());
     return $e;
 }
 
@@ -308,6 +328,13 @@ function components(mixed $buttons): array
     foreach ($buttons as $b) {
         $id = is_array($b) ? (string)($b['id'] ?? '') : '';
         $label = is_array($b) ? cut(one_line((string)($b['label'] ?? '')), 80) : '';
+        if (is_array($b) && isset($b['url'])) {  // a link button: opens the address, nothing comes back
+            if (($url = link_url($b['url'])) === '' || $label === '') {
+                fail(400, 'bad link button');
+            }
+            $row[] = ['type' => 2, 'style' => 5, 'label' => $label, 'url' => $url];
+            continue;
+        }
         if (!preg_match(BUTTON_ID, $id) || $label === '') {
             fail(400, 'bad button');
         }
@@ -540,7 +567,7 @@ function handle_send(): never
     reply(200, ['ok' => true, 'msg' => $msg]);
 }
 
-const EDITABLE = ['title', 'lines', 'fields', 'color', 'quote', 'sender', 'buttons'];
+const EDITABLE = ['title', 'lines', 'fields', 'color', 'quote', 'sender', 'buttons', 'url', 'source', 'time'];
 
 /**
  * send.php with "edit": true: change a message sent earlier under the same id.

@@ -23,8 +23,11 @@ std::string sendBody(const std::string& id, const std::string& title, const std:
   for (size_t i = 0; i < lines.size(); i++) out += (i ? "," : "") + q(lines[i]);
   out += "],\"buttons\":[";
   for (size_t i = 0; i < buttons.size(); i++)
-    out += std::string(i ? "," : "") + "{\"id\":" + q(buttons[i].id) + ",\"label\":" + q(buttons[i].label) +
-           ",\"style\":" + q(buttons[i].style.empty() ? "secondary" : buttons[i].style) + "}";
+    out += std::string(i ? "," : "") +
+           (buttons[i].url.empty()
+                ? "{\"id\":" + q(buttons[i].id) + ",\"label\":" + q(buttons[i].label) +
+                      ",\"style\":" + q(buttons[i].style.empty() ? "secondary" : buttons[i].style) + "}"
+                : "{\"url\":" + q(buttons[i].url) + ",\"label\":" + q(buttons[i].label) + "}");
   out += "]";
   if (!extra.senderEmail.empty())
     out += ",\"sender\":{\"name\":" + q(extra.senderName) + ",\"email\":" + q(extra.senderEmail) + "}";
@@ -38,6 +41,10 @@ std::string sendBody(const std::string& id, const std::string& title, const std:
   if (!extra.color.empty()) out += ",\"color\":" + q(extra.color);
   if (!extra.quote.empty()) out += ",\"quote\":" + q(extra.quote);
   if (extra.silent) out += ",\"silent\":true";
+  if (!extra.url.empty()) out += ",\"url\":" + q(extra.url);
+  if (!extra.sourceName.empty())
+    out += ",\"source\":{\"name\":" + q(extra.sourceName) + ",\"url\":" + q(extra.sourceUrl) + "}";
+  if (!extra.time.empty()) out += ",\"time\":" + q(extra.time);
   return out + "}";
 }
 

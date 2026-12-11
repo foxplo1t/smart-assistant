@@ -291,6 +291,29 @@ def test_send_escapes_email_text_and_adds_buttons(r, d):
     assert d.messages()[-1]["auth"] == "Bot test-token"
 
 
+def test_department_post_card(r, d):
+    link = "https://www.ict.ihu.gr/%ce%b5%cf%85%ce%ba%ce%b1%ce%b9%cf%81%ce%af%ce%b5%cf%82/"
+    st, j = board(r, "send", {"id": "n9-ab", "title": "Ευκαιρίες Καριέρας", "lines": ["Short preview."],
+                              "color": "teal", "silent": True, "url": link, "time": "2026-12-11T06:48:00Z",
+                              "source": {"name": "New on ict.ihu.gr", "url": "https://www.ict.ihu.gr/"},
+                              "buttons": [{"url": link, "label": "Open the post"}]})
+    assert st == 200 and j["ok"], j
+    msg = d.messages()[-1]["json"]
+    e = msg["embeds"][0]
+    assert e["url"] == link and e["timestamp"] == "2026-12-11T06:48:00Z" and e["color"] == 0x1ABC9C, e
+    assert e["author"] == {"name": "New on ict.ihu.gr", "url": "https://www.ict.ihu.gr/"}, e
+    assert link not in e["description"], e
+    assert msg["components"][0]["components"] == [{"type": 2, "style": 5, "label": "Open the post", "url": link}]
+    # Only https addresses: anything else is left off, and a bad link button is refused.
+    st, j = board(r, "send", {"id": "n10-ab", "title": "T", "lines": ["x"], "url": "javascript:alert(1)",
+                              "time": "2099-01-01T00:00:00Z"})
+    e = d.messages()[-1]["json"]["embeds"][0]
+    assert st == 200 and "url" not in e and e["timestamp"] != "2099-01-01T00:00:00Z", e
+    st, j = board(r, "send", {"id": "n11-ab", "title": "T", "lines": ["x"],
+                              "buttons": [{"url": "http://plain.example/", "label": "Open"}]})
+    assert st == 400, j
+
+
 def test_silent_message_pings_nobody(r, d):
     st, j = board(r, "send", {"id": "s1", "title": "Email summary, 18:00", "lines": ["3 emails"], "silent": True})
     assert st == 200 and j["ok"], j

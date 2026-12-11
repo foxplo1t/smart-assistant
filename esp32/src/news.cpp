@@ -67,6 +67,42 @@ static std::string tagName(const std::string& html, size_t lt) {
   return lowerAscii(html.substr(i, j - i));
 }
 
+std::string preview(const std::string& text, const std::string& title, size_t maxBytes) {
+  // One paragraph: line breaks and runs of spaces become single spaces.
+  std::string s;
+  for (char c : text) {
+    if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+    if (c == ' ' && (s.empty() || s.back() == ' ')) continue;
+    s += c;
+  }
+  while (!s.empty() && s.back() == ' ') s.pop_back();
+  // The post often starts with its own title: don't say it twice.
+  if (!title.empty() && s.compare(0, title.size(), title) == 0) {
+    s.erase(0, title.size());
+    size_t a = s.find_first_not_of(" .:-");
+    s.erase(0, a == std::string::npos ? s.size() : a);
+  }
+  // WordPress's own cut ("[…]", "[...]") and a trailing "..." go.
+  for (const char* tail : {"[\xE2\x80\xA6]", "[...]", "\xE2\x80\xA6", "..."}) {
+    size_t n = strlen(tail);
+    if (s.size() >= n && s.compare(s.size() - n, n, tail) == 0) {
+      s.erase(s.size() - n);
+      while (!s.empty() && s.back() == ' ') s.pop_back();
+    }
+  }
+  if (s.size() <= maxBytes) return s;
+  std::string cut = mime::truncateUtf8(s, maxBytes);
+  // End at the last full sentence if that keeps at least half; else at a word, with an ellipsis.
+  size_t end = std::string::npos;
+  for (size_t i = 0; i + 1 < cut.size(); i++)
+    if ((cut[i] == '.' || cut[i] == '!' || cut[i] == '?' || cut[i] == ';') && cut[i + 1] == ' ') end = i + 1;
+  if (end != std::string::npos && end >= maxBytes / 2) return cut.substr(0, end);
+  size_t sp = cut.rfind(' ');
+  if (sp != std::string::npos && sp >= maxBytes / 2) cut.erase(sp);
+  while (!cut.empty() && strchr(" ,:-", cut.back())) cut.pop_back();
+  return cut + "\xE2\x80\xA6";
+}
+
 std::string htmlText(const std::string& html, size_t maxBytes) {
   std::string o;
   for (size_t i = 0; i < html.size() && o.size() < maxBytes + 8;) {
@@ -242,6 +278,11 @@ void EvtsFilter::feed(const char* data, size_t n, std::string& out) {
 }
 
 void EvtsFilter::finish(std::string&) { pend_.clear(); }
+
+// When a post last changed for us: its last edit, or its publication if later. A post written
+// earlier and scheduled keeps its old edit time when it goes up (seen 2026-12-11: written 20:11,
+// published 08:30), so the edit time alone could fall behind the watermark and the post be missed.
+const std::string& changedAt(const Post& p) { return p.date > p.modified ? p.date : p.modified; }
 
 long long isoTime(const std::string& s) {
   // 2026-01-19T09:00:00+02:00 (the seconds and the zone may be missing; no zone = Greek time)
@@ -507,15 +548,25 @@ static void handle(const Post& p, bool forced) {
   html.clear();
   html.shrink_to_fit();
 
-  std::vector<std::string> lines = {p.title};
-  if (!p.excerpt.empty() && p.excerpt != p.title) lines.push_back(mime::truncateUtf8(p.excerpt, 300));
-  lines.push_back(p.link);
+  // The card: the post's title (opens it), a short preview that ends at a sentence, the time it
+  // was posted, and an Open button; no raw address.
+  std::vector<std::string> lines;
+  std::string pv = preview(text.empty() ? p.excerpt : text, p.title, 600);  // about 300 Greek letters
+  if (!pv.empty()) lines.push_back(pv);
   relayproto::Extra x;
-  x.color = "grey";
+  x.color = "teal";
   x.silent = true;
+  x.sourceName = updated ? "Updated on ict.ihu.gr" : "New on ict.ihu.gr";
+  x.sourceUrl = "https://www.ict.ihu.gr/";
+  bool linkOk = p.link.compare(0, 8, "https://") == 0 && p.link.size() <= 512;
+  if (linkOk) x.url = p.link;
+  const std::string& when = updated ? changedAt(p) : p.date;
+  if (when.size() == 19) x.time = when + "Z";
   if (!pdfs.empty()) x.fields.push_back({"Timetable", "Checking the PDF against your calendar"});
-  relay::notify("n" + std::to_string(p.id) + "-" + hex8(h), updated ? "Updated on the department site" : "New on the department site",
-                lines, {}, x);
+  std::vector<relayproto::Button> buttons;
+  if (linkOk) buttons.push_back({"", "Open the post", "", p.link});
+  relay::notify("n" + std::to_string(p.id) + "-" + hex8(h), p.title.empty() ? "Department post" : p.title, lines,
+                buttons, x);
   {
     std::lock_guard<std::mutex> l(mu);
     remember(p.id, h);
@@ -526,7 +577,7 @@ static void handle(const Post& p, bool forced) {
   school::Mail m;
   m.fromName = "ict.ihu.gr";
   m.subject = p.title;
-  m.date = (p.modified.empty() ? p.date : p.modified) + " UTC" + (updated ? " (edited)" : "");
+  m.date = changedAt(p) + " UTC" + (updated ? " (edited)" : "");
   m.text = text + "\n\nLink: " + p.link;
   m.docs = pdfs;
   m.post = true;
@@ -548,7 +599,7 @@ static bool pollPosts() {
   }
   reply.clear();
   reply.shrink_to_fit();
-  std::sort(posts.begin(), posts.end(), [](const Post& a, const Post& b) { return a.modified < b.modified; });
+  std::sort(posts.begin(), posts.end(), [](const Post& a, const Post& b) { return changedAt(a) < changedAt(b); });
   bool first;
   {
     std::lock_guard<std::mutex> l(mu);
@@ -557,7 +608,7 @@ static bool pollPosts() {
     if (first) {  // start from here: what's already up isn't news
       for (const auto& p : posts) {
         remember(p.id, 0);
-        if (p.modified > watermark) watermark = p.modified;
+        if (changedAt(p) > watermark) watermark = changedAt(p);
       }
       save();
     }
@@ -580,11 +631,11 @@ static bool pollPosts() {
       std::lock_guard<std::mutex> l(mu);
       mark = watermark;
     }
-    if (p.modified <= mark) continue;
+    if (changedAt(p) <= mark) continue;
     if (done++ >= PER_POLL) break;
     handle(p, false);
     std::lock_guard<std::mutex> l(mu);
-    watermark = p.modified;
+    watermark = changedAt(p);
     save();
   }
   return true;
