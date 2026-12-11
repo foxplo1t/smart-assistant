@@ -30,6 +30,9 @@ void requestRestart(const char* why);
 // Relay task, once per loop: restarts the board when it should and may. outboxEmpty: no Discord
 // messages waiting. beforeRestart: saves what must survive (the calendar queue).
 void tick(bool outboxEmpty, void (*beforeRestart)());
+// Restart now, whatever is going on, with the reason shown in `esp status` afterwards. For when
+// the board can't work at all (no Wi-Fi), so there is nothing to wait for.
+void restartNow(const char* why);
 // Largest free block on the heap (what a big reply needs), in bytes.
 size_t largestBlock();
 // Extra STATUS fields: ,"heap_block":N,"planned_restart":"..."

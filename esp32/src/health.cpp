@@ -90,10 +90,14 @@ void tick(bool outboxEmpty, void (*beforeRestart)()) {
     why = want ? wantWhy : "the nightly restart";
   }
   if (beforeRestart) beforeRestart();
+  restartNow(why.c_str());
+}
+
+void restartNow(const char* why) {
   lastMagic = MAGIC;
-  strncpy(lastWhy, why.c_str(), sizeof(lastWhy) - 1);
+  strncpy(lastWhy, why, sizeof(lastWhy) - 1);
   lastWhy[sizeof(lastWhy) - 1] = 0;
-  console::emit("{\"evt\":\"health\",\"did\":\"restart\",\"why\":\"" + why + "\",\"heap_block\":" +
+  console::emit("{\"evt\":\"health\",\"did\":\"restart\",\"why\":\"" + std::string(why) + "\",\"heap_block\":" +
                 std::to_string(largestBlock()) + "}");
   delay(300);
   ESP.restart();

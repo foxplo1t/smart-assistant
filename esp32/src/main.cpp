@@ -46,6 +46,13 @@ static uint32_t netRetryMs = 0;     // Wi-Fi or the clock failed: nothing before
 static uint32_t backoffMs = 0;
 static uint32_t lastSetupNagMs = 0;
 static bool wifiStarted = false;
+// Joining the Wi-Fi again. After a power cut the board is up before the router; its first try fails
+// and the driver's own reconnecting can stop for good (2026-12-11: 15 hours on "connecting" after
+// the router came back). So: a fresh start of the connection every minute while it's down, and a
+// restart after 15 minutes without Wi-Fi, since nothing works without it anyway.
+static const uint32_t WIFI_RESTART_EVERY_MS = 60UL * 1000, WIFI_GIVE_UP_MS = 15UL * 60 * 1000;
+static uint32_t wifiBegunMs = 0, wifiDownSinceMs = 0;
+static volatile int wifiReason = 0;  // why the last connection attempt or link ended (Wi-Fi driver code)
 static uint32_t bootNo = 0;
 
 static const char* resetReason() {
@@ -78,6 +85,9 @@ static std::string statusJson() {
   if (WiFi.status() == WL_CONNECTED) {
     s += ",\"rssi\":" + std::to_string(WiFi.RSSI());
     s += ",\"ip\":\"" + std::string(WiFi.localIP().toString().c_str()) + "\"";
+  } else if (wifiStarted && wifiDownSinceMs) {
+    s += ",\"wifi_down_s\":" + std::to_string((millis() - wifiDownSinceMs) / 1000) +
+         ",\"wifi_reason\":" + std::to_string(wifiReason);
   }
   s += ",\"time_ok\":" + std::string(timeIsSet() ? "true" : "false");
   s += ",\"imap\":\"" + std::string(mail::stateName()) + "\"";
@@ -107,15 +117,36 @@ static std::string statusJson() {
   return s + "}";
 }
 
+static void beginWifi() {
+  WiFi.begin(store::getSetting("wifi_ssid").c_str(), store::getSetting("wifi_pass").c_str());
+  wifiBegunMs = millis();
+}
+
 static bool ensureWifi() {
-  if (WiFi.status() == WL_CONNECTED) return true;
+  if (WiFi.status() == WL_CONNECTED) {
+    wifiDownSinceMs = 0;
+    return true;
+  }
+  if (!wifiDownSinceMs) wifiDownSinceMs = millis() | 1;
   if (!wifiStarted) {
+    static bool hooked = false;
+    if (!hooked) {
+      WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) { wifiReason = info.wifi_sta_disconnected.reason; },
+                   ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+      hooked = true;
+    }
     WiFi.persistent(false);  // the Wi-Fi password stays only in the (sealed) settings, not in the Wi-Fi driver's own storage
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
-    WiFi.begin(store::getSetting("wifi_ssid").c_str(), store::getSetting("wifi_pass").c_str());
+    beginWifi();
     wifiStarted = true;
     console::log("connecting to Wi-Fi");
+  } else if (millis() - wifiBegunMs >= WIFI_RESTART_EVERY_MS) {
+    // Still not joined: don't trust the driver to keep trying, start the connection afresh.
+    console::log("Wi-Fi still not joined (reason " + std::to_string(wifiReason) + "); starting the connection again");
+    WiFi.disconnect();
+    delay(200);
+    beginWifi();
   }
   uint32_t start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < 20000 && !console::reconnectRequested) {
@@ -123,10 +154,13 @@ static bool ensureWifi() {
     delay(50);
   }
   if (WiFi.status() == WL_CONNECTED) {
+    wifiDownSinceMs = 0;
     console::emit("{\"evt\":\"wifi\",\"state\":\"connected\",\"ip\":\"" +
                   std::string(WiFi.localIP().toString().c_str()) + "\"}");
     return true;
   }
+  if (millis() - wifiDownSinceMs >= WIFI_GIVE_UP_MS)
+    health::restartNow(("no Wi-Fi for 15 minutes (reason " + std::to_string(wifiReason) + ")").c_str());
   return false;
 }
 
@@ -194,6 +228,7 @@ void loop() {
     console::reconnectRequested = false;
     WiFi.disconnect(true);
     wifiStarted = false;
+    wifiDownSinceMs = 0;
     backoffMs = 0;
     nextAttemptMs = netRetryMs = 0;
     mail::settingsChanged();  // an account may have been added or removed

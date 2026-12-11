@@ -453,6 +453,10 @@ def cmd_status(board):
     wifi = ev.get("wifi")
     if ev.get("rssi") is not None:
         wifi += f" ({ev['rssi']} dBm, {ev.get('ip')})"
+    elif ev.get("wifi_down_s") is not None:
+        down = int(ev["wifi_down_s"])
+        wifi += (f" (down {down // 60} min, last reason {ev.get('wifi_reason')}; it starts the connection again"
+                 " every minute and restarts after 15 minutes)")
     out(f"Wi-Fi     {wifi}")
     out(f"Time      {'ok' if ev.get('time_ok') else 'not set yet'}")
     out(f"Gmail     {ev.get('imap')}   {ev.get('user', '')}   last message #{ev.get('last_uid')}")
