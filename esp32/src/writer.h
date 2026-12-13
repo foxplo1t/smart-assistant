@@ -72,6 +72,10 @@ std::string jsonRequest(const char* system, const std::string& user, const char*
 // With documents, thinking is on (maxTokens covers it).
 std::string jsonRequest(const char* system, const std::string& user, const std::vector<std::string>& pdfUrls,
                         const char* schema, const char* effort, int maxTokens);
+// The same, with Anthropic's web_fetch tool: Sonnet may open up to maxFetches pages (from links in
+// the text), each cut to maxPageTokens. The fetch runs on Anthropic's side, not on the board.
+std::string jsonRequestFetch(const char* system, const std::string& user, const char* schema, const char* effort,
+                             int maxTokens, int maxFetches, int maxPageTokens);
 bool readJson(int status, const std::string& body, json::Value& out, long& tokIn, long& tokOut, std::string& note);
 std::string untrusted(const std::string& s);
 std::string cleanLine(const std::string& s, size_t maxBytes);

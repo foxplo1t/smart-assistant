@@ -1343,6 +1343,59 @@ static void testSchool() {
   CHECK(!school::parseCheck(401, "", slots, now, ch, in, out, note));
   CHECK_EQ(school::when(W(2026, 12, 24), W(2027, 1, 7), true), "Thu 24 Dec - Wed 6 Jan (all day)");
 
+  // ---- hours of an all-day event, read off the page the email links ----
+  {
+    school::Mail hm{"Prof", "prof@ihu.gr", "UniHack", "Wed, 9 Dec 2026 19:40:00 +0200",
+                    "The CTF https://huh.example.eu/ is on Saturday 19 December.", {}, false};
+    school::Change ev;
+    ev.op = "add";
+    ev.title = "UniHack CTF";
+    ev.allDay = true;
+    ev.why = "is on Saturday 19 December";
+    ev.start = W(2026, 12, 19);
+    ev.end = W(2026, 12, 20);
+    CHECK(school::needsHours(hm, ev));
+    school::Mail noLink = hm;
+    noLink.text = "The CTF is on Saturday 19 December.";
+    CHECK(!school::needsHours(noLink, ev));
+    school::Change timed = ev;
+    timed.allDay = false;
+    CHECK(!school::needsHours(hm, timed));
+    json::Value hr;
+    CHECK(json::parse(school::hoursRequest(hm, ev), hr));
+    const json::Value* tools = hr.get("tools");
+    CHECK(tools && tools->arr.size() == 1 && tools->arr[0].str("type") == "web_fetch_20250910" &&
+          tools->arr[0].num("max_uses") == 2);
+    CHECK(hr.get("messages")->arr[0].str("content").find("UniHack CTF | Saturday 2026-12-19 | no hours") != std::string::npos);
+    // A reply with a line of text, the fetch, then the answer: only the answer counts.
+    auto fetched = [](const std::string& ans) {
+      return "{\"content\":[{\"type\":\"text\",\"text\":\"Let me open the page.\"},"
+             "{\"type\":\"server_tool_use\",\"id\":\"s1\",\"name\":\"web_fetch\",\"input\":{}},"
+             "{\"type\":\"web_fetch_tool_result\",\"tool_use_id\":\"s1\",\"content\":{}},"
+             "{\"type\":\"text\",\"text\":\"" + mime::jsonEscape(ans) + "\"}],"
+             "\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":11000,\"output_tokens\":300}}";
+    };
+    school::Change c1 = ev;
+    long hi = 0, ho = 0;
+    std::string hn;
+    CHECK(school::parseHours(200, fetched("{\"found\":true,\"start\":\"09:00\",\"end\":\"19:00\",\"room\":\"Lab\","
+                                          "\"source\":\"https://huh.example.eu/\",\"why\":\"09:00 arrival\"}"),
+                              c1, hi, ho, hn));
+    CHECK(!c1.allDay && c1.start == W(2026, 12, 19, 9) && c1.end == W(2026, 12, 19, 19) && c1.room == "Lab" && hi == 11000);
+    CHECK_EQ(c1.why, "is on Saturday 19 December (hours from its page: 09:00 arrival)");
+    CHECK_EQ(school::describe(c1)[1], "Sat 19 Dec 09:00-19:00 (Lab)");
+    school::Change c2 = ev;
+    CHECK(!school::parseHours(200, fetched("{\"found\":false,\"start\":\"\",\"end\":\"\",\"room\":\"\",\"source\":\"\","
+                                           "\"why\":\"\"}"), c2, hi, ho, hn));
+    CHECK(c2.allDay && c2.start == W(2026, 12, 19) && c2.why == ev.why);
+    CHECK(!school::parseHours(200, fetched("{\"found\":true,\"start\":\"19:00\",\"end\":\"09:00\",\"room\":\"\","
+                                           "\"source\":\"\",\"why\":\"\"}"), c2, hi, ho, hn));
+    CHECK(!school::parseHours(200, fetched("{\"found\":true,\"start\":\"morning\",\"end\":\"19:00\",\"room\":\"\","
+                                           "\"source\":\"\",\"why\":\"\"}"), c2, hi, ho, hn));
+    CHECK(c2.allDay);
+    CHECK(!school::parseHours(500, "", c2, hi, ho, hn));
+  }
+
   // ---- folding ----
   std::string longLine = "SUMMARY:" + std::string(40, 'a');
   for (int i = 0; i < 20; i++) longLine += ALG;

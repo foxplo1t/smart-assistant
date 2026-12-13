@@ -81,6 +81,13 @@ bool parseCheck(int status, const std::string& body, const std::vector<Slot>& sl
                 std::vector<Change>& out, long& tokIn, long& tokOut, std::string& note, size_t maxOut = 3,
                 bool personal = false);
 
+// An added event with a day but no hours, from an email with links: worth reading the hours off
+// the event's own page. hoursRequest asks Sonnet to open it (web_fetch); parseHours puts the
+// hours, room and the line they came from into c (false, c unchanged, when none were found).
+bool needsHours(const Mail& m, const Change& c);
+std::string hoursRequest(const Mail& m, const Change& c);
+bool parseHours(int status, const std::string& body, Change& c, long& tokIn, long& tokOut, std::string& note);
+
 // "Thu 7 Jan 10:00-12:00", "Sun 20 Dec (all day)".
 std::string when(long long start, long long end, bool allDay);
 // The Discord message lines for a change.

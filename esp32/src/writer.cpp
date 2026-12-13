@@ -96,10 +96,13 @@ static bool readAnswer(int status, const std::string& body, json::Value& out, lo
     note = "the answer was too long and got cut off";
     return false;
   }
+  // The answer is the text after the last tool call (a page fetch may come after a line of text).
   std::string text;
   if (const json::Value* content = doc.get("content"))
-    for (const auto& block : content->arr)
+    for (const auto& block : content->arr) {
       if (block.str("type") == "text") text += block.str("text");
+      else text.clear();
+    }
   if (!json::parse(text, out) || out.type != json::Value::Obj) {
     note = "the answer was not in the expected format";
     return false;
@@ -128,6 +131,15 @@ std::string jsonRequest(const char* system, const std::string& user, const std::
   std::string plain = "\"content\":\"" + mime::jsonEscape(user) + "\"";
   size_t at = req.rfind(plain);
   return at == std::string::npos ? req : req.replace(at, plain.size(), "\"content\":" + content);
+}
+
+std::string jsonRequestFetch(const char* system, const std::string& user, const char* schema, const char* effort,
+                             int maxTokens, int maxFetches, int maxPageTokens) {
+  std::string req = request(system, user, schema, effort, maxTokens);
+  std::string tools = ",\"tools\":[{\"type\":\"web_fetch_20250910\",\"name\":\"web_fetch\",\"max_uses\":" +
+                      std::to_string(maxFetches) + ",\"max_content_tokens\":" + std::to_string(maxPageTokens) + "}]";
+  size_t at = req.find(",\"system\":");
+  return at == std::string::npos ? req : req.insert(at, tools);
 }
 
 bool readJson(int status, const std::string& body, json::Value& out, long& tokIn, long& tokOut, std::string& note) {
