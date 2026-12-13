@@ -546,8 +546,8 @@ bool nearWake() {
 }
 
 // The evening before a trip or an early wake-up: a Discord note with the plan (from 21:00). And on
-// the day, 15 minutes before leaving home for a trip: a reminder on Discord and, if you're home,
-// on the Echo, even outside its usual hours (like the wake-up alarm).
+// the day, 15 minutes before leaving home for a trip, only if you're home: a reminder on Discord
+// and the Echo, even outside its usual hours (like the wake-up alarm). Away: none.
 static const int EVENING_MIN = 21 * 60;
 static const long long LEAVE_NOTICE_S = 15 * 60;
 
@@ -595,11 +595,19 @@ static void travelNotes(const travel::Profile& prof, const Times& t, long long n
     if (now < pl.leave - LEAVE_NOTICE_S || now > pl.leave) continue;
     std::string id = "g" + std::to_string((long)(pl.depart / 60)) + tp.first.uid.substr(0, 12);
     if (std::find(reminded.begin(), reminded.end(), id) != reminded.end()) continue;
+    if (!home::atHome()) {  // away: already out, no reminder. Look again once: the phone may be asleep.
+      static std::string looked;
+      if (looked != id) {
+        looked = id;
+        home::lookNow();
+      }
+      continue;  // if the phone turns up before leaving time, the reminder still comes
+    }
     reminded.push_back(id);
     if (reminded.size() > 20) reminded.erase(reminded.begin());
     relayproto::Extra extra;
     extra.color = "blue";
-    relay::notify(id, "Time to get going", {travel::describe(tp.first, pl)}, {}, extra);
+    relay::notify(id, "Time to get going", {travel::describe(tp.first, pl)}, {}, extra);  // pings, like the alarm
     std::string by = pl.trip->by.empty() ? std::string("λεωφορείο") : pl.trip->by;
     echo::say("leave reminder", {{"el", echo::speakable("Σε λίγο πρέπει να φύγεις για " + pl.trip->name + ". Φύγε στις " +
                                                          hhmm(pl.leave) + ", το " + by + " φεύγει στις " +
