@@ -85,7 +85,7 @@ def main():
     (state / "local_token").write_text(LOCAL)
     pub = base64.b64encode(bytes(KEY.verify_key)).decode()
     env = dict(os.environ, CALLME_STATE_DIR=str(state), CALLME_LOG_FILE=str(state / "sim.log"), CALLME_DRY_RUN="1",
-               CALLME_OVERRIDE_PORT=str(PORT), CALLME_OVERRIDE_PROVIDER="telnyx",
+               CALLME_OVERRIDE_PORT=str(PORT), CALLME_OVERRIDE_PROVIDER="telnyx", CALLME_OVERRIDE_TELNYX_TTS_VOICE="Polly.Arthur-Neural",
                CALLME_OVERRIDE_TELNYX_PUBLIC_KEY=pub, CALLME_OVERRIDE_TELNYX_APP_ID="app123",
                CALLME_OVERRIDE_TELNYX_FROM_NUMBER="+302100000000", CALLME_OVERRIDE_TELNYX_API_KEY="KEYTEST_x",
                CALLME_OVERRIDE_IDLE_MINUTES_BEFORE_CALL="0.01", CALLME_OVERRIDE_CALL_ONLY_WHEN_AWAY_FROM_PC="false",
@@ -109,6 +109,7 @@ def main():
         check("call placed; CallSid not known yet (Telnyx)", call["sid"].startswith("pending-"), call)
         code, xml = telnyx("/twilio/voice" + q(j), {"CallSid": "v3:real-call-1", "From": "+302100000000"})
         check("signed first webhook accepted", code == 200, (code, xml))
+        check("English + Greek recognition (Deepgram multi)", 'language="multi"' in xml, xml)
         check("TeXML uses Deepgram nova-3 + British Polly voice",
               'transcriptionEngine="Deepgram"' in xml and 'model="deepgram/nova-3"' in xml
               and 'voice="Polly.Arthur-Neural"' in xml, xml)

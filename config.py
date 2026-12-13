@@ -54,11 +54,15 @@ else:
     TTS_VOICE = _tv or "Google.en-GB-Chirp3-HD-Charon"  # natural British male
     SPEECH_MODEL = _sm if _sm and "/" not in _sm else "deepgram_nova-3"
 SPEECH_LANGUAGE = env("SPEECH_LANGUAGE", "en-US")
+if PROVIDER == "telnyx":  # Deepgram nova-3 "multi": English and Greek in the same call (Twilio has no such value)
+    SPEECH_LANGUAGE = env("TELNYX_SPEECH_LANGUAGE", "multi")
 LISTEN_SECONDS = int(env("LISTEN_SECONDS", "7"))  # silence before "didn't catch that"
 RING_SECONDS = int(env("RING_SECONDS", "20"))  # stop ringing before voicemail picks up
 PORT = int(env("PORT", "8765"))
 SUMMARIZER = env("SUMMARIZER", "claude").lower()
-MACHINE_DETECTION = _bool("MACHINE_DETECTION", "true")
+# Answering-machine detection listens for up to 6 s after you pick up before the voice starts.
+# RING_SECONDS already hangs up before voicemail, so it's off unless asked for.
+MACHINE_DETECTION = _bool("MACHINE_DETECTION", "false")
 # Only call if you've also been away from the keyboard/mouse for the grace period.
 AWAY_CHECK = _bool("CALL_ONLY_WHEN_AWAY_FROM_PC", "true")
 # e.g. "23-08": never call between 23:00 and 08:00 (local time). Empty = call any time.

@@ -475,6 +475,19 @@ def alert_job(text):
     return new_job({"cwd": "home board"}, "alert", intro="", question=f"{P.ALERT_INTRO} {text}")
 
 
+async def phone_alerts(alerts):
+    for a in alerts:
+        aid, text = str(a.get("id") or ""), str(a.get("text") or "").strip()
+        if not text or aid in seen_alerts or time.time() - float(a.get("made") or 0) > 600:
+            continue
+        seen_alerts.append(aid)
+        if config.DISABLED_FILE.exists():  # calls turned off: honoured; snooze and quiet hours aren't
+            log.info("Home alert not phoned: calls are turned off")
+            continue
+        log.info("Home alert from the board: phoning you")
+        await queue.put(alert_job(text))
+
+
 async def alert_poller():
     """While this server runs, collect the board's alerts from the relay and phone about them.
     The relay places no calls itself: when the PC is off, the alert stays a Discord message."""
@@ -485,22 +498,21 @@ async def alert_poller():
         log.info("Home alerts: off (no RELAY_BOARD_SECRET, or ALERT_CALLS=false)")
         return
     url = config.env("RELAY_URL") or relay_link.DEFAULT_URL
+    pending = config.STATE / "pending_alerts.json"  # alerts callme_watch.py took while this server was off
+    try:
+        handed = json.loads(pending.read_text(encoding="utf-8"))
+        pending.unlink(missing_ok=True)
+        log.info(f"{len(handed)} alert(s) handed over by the watcher")
+        await phone_alerts(handed)
+    except (OSError, ValueError):
+        pass
     last_error = 0.0
     while True:
         try:
             status, j = await asyncio.to_thread(relay_link.post, url, "pc", secret, {"probe": True}, 20)
             if status != 200 or not isinstance(j, dict):
                 raise RuntimeError(f"HTTP {status}")
-            for a in j.get("alerts") or []:
-                aid, text = str(a.get("id") or ""), str(a.get("text") or "").strip()
-                if not text or aid in seen_alerts or time.time() - float(a.get("made") or 0) > 600:
-                    continue
-                seen_alerts.append(aid)
-                if config.DISABLED_FILE.exists():  # calls turned off: honoured; snooze and quiet hours aren't
-                    log.info("Home alert not phoned: calls are turned off")
-                    continue
-                log.info("Home alert from the board: phoning you")
-                await queue.put(alert_job(text))
+            await phone_alerts(j.get("alerts") or [])
         except Exception as e:
             if time.time() - last_error > 600:
                 log.warning(f"Home alerts: can't reach the relay ({e}); retrying")
@@ -735,7 +747,9 @@ async def voice(request: Request, jid: str):
         call["ended"] = True
         return hangup(f"{job['question']} {P.AGAIN_SAID} {job['question']}")
     if job["kind"] == "test":
-        return ask(job, f"{P.greeting()} {job['intro']} {job['question']}")
+        q = job["question"]
+        greet = "" if q.lower().startswith(("good morning", "good afternoon", "good evening")) else P.greeting()
+        return ask(job, f"{greet} {job['intro']} {q}".strip())
     pending = [j for j in call["jobs"] if not j.get("final")]
     greet = P.greeting(len(pending))
     if job.get("final") or user_acted(job):

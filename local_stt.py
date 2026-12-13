@@ -25,6 +25,7 @@ ENABLED = (config.env("LOCAL_STT", "1") or "1").lower() not in ("0", "off", "fal
 MODEL = config.env("LOCAL_STT_MODEL", "large-v3-turbo")
 IDLE_MINUTES = float(config.env("LOCAL_STT_IDLE_MINUTES", "15"))
 LANGUAGES = ("en", "el")  # what you speak; anything else Whisper guesses is retried as the likelier of these
+RETRY_BELOW = -0.6  # a first decode scoring under this is tried in the other language too
 RATE = 16000
 
 _lock = threading.Lock()
@@ -190,19 +191,30 @@ def _recognize(m, speech, hints):
     enc = m.model.encode(ctranslate2.StorageView.from_array(np.ascontiguousarray(feats[None], dtype=np.float32)),
                          to_cpu=False)
     probs = dict(m.model.detect_language(enc)[0])
-    lang = max(LANGUAGES, key=lambda code: probs.get(f"<|{code}|>", 0.0))
+    langs = sorted(LANGUAGES, key=lambda code: -probs.get(f"<|{code}|>", 0.0))
     ids = tok.token_to_id
-    prompt = []
-    if hints:  # words said just before; a short natural phrase (a list makes Whisper answer in lists)
-        prompt = [ids("<|startofprev|>")] + tok.encode(" " + hints, add_special_tokens=False).ids[-60:]
-    prompt += [ids("<|startoftranscript|>"), ids(f"<|{lang}|>"), ids("<|transcribe|>"), ids("<|notimestamps|>")]
-    res = m.model.generate(enc, [prompt], beam_size=2, max_length=len(prompt) + int(12 + len(speech) / RATE * 7),
-                           return_scores=True, return_no_speech_prob=True)[0]
     eot = ids("<|endoftext|>")
-    seq = res.sequences_ids[0] if res.sequences_ids else []
-    seq = first_period([i for i in seq if i < eot])
-    text = "".join(cut_tail_loop(cut_loop([tok.decode([i]) for i in seq]))).strip().rstrip(",")
-    return text, lang, res.scores[0], res.no_speech_prob
+
+    def decode(lang):
+        prompt = []
+        if hints:  # words said just before; a short natural phrase (a list makes Whisper answer in lists)
+            prompt = [ids("<|startofprev|>")] + tok.encode(" " + hints, add_special_tokens=False).ids[-60:]
+        prompt += [ids("<|startoftranscript|>"), ids(f"<|{lang}|>"), ids("<|transcribe|>"), ids("<|notimestamps|>")]
+        res = m.model.generate(enc, [prompt], beam_size=2, max_length=len(prompt) + int(12 + len(speech) / RATE * 7),
+                               return_scores=True, return_no_speech_prob=True)[0]
+        seq = res.sequences_ids[0] if res.sequences_ids else []
+        seq = first_period([i for i in seq if i < eot])
+        text = "".join(cut_tail_loop(cut_loop([tok.decode([i]) for i in seq]))).strip().rstrip(",")
+        return text, lang, res.scores[0], res.no_speech_prob
+
+    best = decode(langs[0])
+    # Greek heard as English comes out as made-up Latin words with a poor score ("Geno hawaarege."):
+    # a weak first try is decoded again in the other language and the better score kept.
+    if best[2] < RETRY_BELOW and len(langs) > 1:
+        other = decode(langs[1])
+        if other[2] > best[2]:
+            best = other
+    return best
 
 
 def transcribe(ulaw: bytes, hints: str = "", wait_s: float = 20.0):

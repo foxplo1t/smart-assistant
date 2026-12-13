@@ -6,6 +6,7 @@
   python manage.py on | off                            enable / disable calls
   python manage.py snooze [MINUTES]                    no calls for a while (0 clears)
   python manage.py test "text to read"                 place a real test call
+  python manage.py autostart on|off                    start the call server by itself when the board phones (callme_watch.py)
   python manage.py restart-tunnel                      new cloudflared tunnel (used by the watchdog)
   python manage.py esp ports|flash|provision|status|watch|inbox|muted|mute|unmute|draft|tidy|profile|vault|release
                                                          the email-assistant board (see esp_link.py)
@@ -84,6 +85,32 @@ def wait_http(url, seconds):
             pass
         time.sleep(2)
     return False
+
+
+TASK = "CallMe board watch"
+
+
+def autostart(what):
+    """A logon task (just you, no admin) that runs callme_watch.py hidden; started right away too."""
+    if what == "on":
+        pyw = config.BASE / ".venv" / "Scripts" / "pythonw.exe"
+        ps = (f"$a = New-ScheduledTaskAction -Execute '{pyw}' -Argument '\"{config.BASE / 'callme_watch.py'}\"' "
+              f"-WorkingDirectory '{config.BASE}'; "
+              "$t = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; "
+              "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
+              "-ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1); "
+              f"Register-ScheduledTask -TaskName '{TASK}' -Action $a -Trigger $t -Settings $s -Force | Out-Null; "
+              f"Start-ScheduledTask -TaskName '{TASK}'")
+    elif what == "off":
+        ps = (f"Stop-ScheduledTask -TaskName '{TASK}' -ErrorAction SilentlyContinue; "
+              f"Unregister-ScheduledTask -TaskName '{TASK}' -Confirm:$false")
+    else:
+        sys.exit("usage: manage.py autostart on|off")
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f"Task Scheduler said: {(r.stderr or r.stdout).strip()}")
+    print("Autostart on: the call server starts by itself when the board phones and it isn't running."
+          if what == "on" else "Autostart off.")
 
 
 def start(argv):
@@ -222,6 +249,8 @@ if __name__ == "__main__":
     elif cmd == "off":
         config.DISABLED_FILE.write_text("off")
         print("Call-me is OFF (no calls until you turn it on)")
+    elif cmd == "autostart":
+        autostart(args[0] if args else "")
     elif cmd == "restart-tunnel":
         restart_tunnel()
     elif cmd == "snooze":

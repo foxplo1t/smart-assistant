@@ -22,6 +22,7 @@ From a shell:
 ```
 .venv/Scripts/python.exe manage.py status
 .venv/Scripts/python.exe manage.py snooze 120
+.venv/Scripts/python.exe manage.py autostart on|off       # start the server by itself when the board phones
 .venv/Scripts/python.exe check_twilio.py                  # Twilio account / Greece permission check
 .venv/Scripts/python.exe tests/sim_test.py                # full simulated test, no real calls
 ./start.sh [PROJECT_DIR]                                  # optional: also open a CLI window running claude
@@ -64,11 +65,13 @@ After changing `.env`, restart the server with `/callme stop`. The next Claude s
 ## Home alerts from the board
 While the server runs it also checks the relay every 15 seconds (`pc.php`) for alerts the board left there, such as a watched phone joining the home Wi-Fi. Each one is a short call that says the alert twice and hangs up; there is nothing to answer. Alerts ignore snooze and quiet hours, but not `/callme off`, and count towards `MAX_CALLS_PER_HOUR`. When the PC is off there is no call, only the Discord alert. `ALERT_CALLS=false` in `.env` turns this off.
 
+With `manage.py autostart on`, the call server doesn't have to be running: `callme_watch.py` starts from logon, hidden, and while the server is off it checks the relay every 20 seconds. When the board has left an alert it starts the server (no Claude window) and hands the alert over (`state/pending_alerts.json`), so the call still happens, about 30 seconds later than with the server already up. Its log is `logs/watch.log`. `manage.py autostart off` removes it.
+
 ## Provider: Telnyx (Greek number) or Twilio
 `PROVIDER=telnyx|twilio` in `.env`; everything provider-specific is in `providers.py`.
 - **Telnyx** (Greek +30 local number, $1 setup + $1/month): `telnyx_setup.py` allows calls to Greece on the outbound
   profile, creates the TeXML app `call-me`, links your Greek number and switches `PROVIDER=telnyx`. Voice
-  `Polly.Arthur-Neural` (British male), speech `deepgram/nova-3`. A different Telnyx voice goes in `TELNYX_TTS_VOICE` (any `Polly.`, `Azure.`, `Telnyx.NaturalHD.` ... voice Telnyx's `<Say>` accepts), so `TTS_VOICE` can keep the Twilio one. The number went live on 2026-12-13; the first live call showed the PC's recogniser making up a loop after the reply ("Thank you. Yes. Yes. Yes."), which `local_stt.cut_tail_loop` now drops. Webhooks: Ed25519 signature when `TELNYX_PUBLIC_KEY`
+  `Polly.Arthur-Neural` (British male) by default; in use: `Azure.en-GB-OllieMultilingualNeural`. Speech `deepgram/nova-3` with language `multi` (English and Greek; `TELNYX_SPEECH_LANGUAGE`). No answering-machine detection (it delayed the voice by up to 6 s). A different Telnyx voice goes in `TELNYX_TTS_VOICE` (any `Polly.`, `Azure.`, `Telnyx.NaturalHD.` ... voice Telnyx's `<Say>` accepts), so `TTS_VOICE` can keep the Twilio one. The number went live on 2026-12-13; the first live call showed the PC's recogniser making up a loop after the reply ("Thank you. Yes. Yes. Yes."), which `local_stt.cut_tail_loop` now drops. Webhooks: Ed25519 signature when `TELNYX_PUBLIC_KEY`
   is set (Portal > Keys & Credentials > Public Key); otherwise per-call 128-bit secret + CallSid pinned on first contact.
 - Tests: `tests/sim_test.py` (Twilio mode) and `tests/sim_telnyx_test.py` (Telnyx mode), no real calls. `tests/sim_local_stt_test.py` streams speech made with the Windows voice and checks that the PC recovers what the phone missed (loads the real model). `tests/speech_test.py`: reply matching in English and Greek.
 
