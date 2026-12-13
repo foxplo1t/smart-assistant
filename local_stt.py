@@ -25,6 +25,9 @@ ENABLED = (config.env("LOCAL_STT", "1") or "1").lower() not in ("0", "off", "fal
 MODEL = config.env("LOCAL_STT_MODEL", "large-v3-turbo")
 IDLE_MINUTES = float(config.env("LOCAL_STT_IDLE_MINUTES", "15"))
 LANGUAGES = ("en", "el")  # what you speak; anything else Whisper guesses is retried as the likelier of these
+# Room for the words, per second of speech. Greek takes about 2x the tokens of English (a live Greek
+# reply was cut off mid-word at 7/s: "... αύριο το π"); a made-up loop is still cut by cut_loop.
+TOKENS_PER_S = {"en": 7, "el": 20}
 RETRY_BELOW = -0.6  # a first decode scoring under this is tried in the other language too
 RATE = 16000
 
@@ -200,7 +203,8 @@ def _recognize(m, speech, hints):
         if hints:  # words said just before; a short natural phrase (a list makes Whisper answer in lists)
             prompt = [ids("<|startofprev|>")] + tok.encode(" " + hints, add_special_tokens=False).ids[-60:]
         prompt += [ids("<|startoftranscript|>"), ids(f"<|{lang}|>"), ids("<|transcribe|>"), ids("<|notimestamps|>")]
-        res = m.model.generate(enc, [prompt], beam_size=2, max_length=len(prompt) + int(12 + len(speech) / RATE * 7),
+        per_s = TOKENS_PER_S.get(lang, 7)
+        res = m.model.generate(enc, [prompt], beam_size=2, max_length=len(prompt) + int(12 + len(speech) / RATE * per_s),
                                return_scores=True, return_no_speech_prob=True)[0]
         seq = res.sequences_ids[0] if res.sequences_ids else []
         seq = first_period([i for i in seq if i < eot])

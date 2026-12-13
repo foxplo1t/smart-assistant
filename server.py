@@ -430,7 +430,7 @@ async def run_call(batch):
 
 # =============================== missed calls -> Discord ===============================
 MISSED_KINDS = {"question": "Waiting for your reply", "permission": "Asking for permission",
-                "ask": "Asking you to choose"}
+                "ask": "Asking you to choose", "test": "Test call"}
 
 
 def short(text, limit):
@@ -449,7 +449,8 @@ MISSED_HOW = {"no answer": "you didn't answer", "voicemail": "your voicemail ans
 def missed_card(items, why, again):
     """The Discord message for a call you didn't take: what it was about, and what happens next."""
     how = MISSED_HOW[why]
-    nxt = (f"I'll call once more at {again:%H:%M}." if again else
+    nxt = ("Test calls aren't called again." if items[0]["kind"] == "test" else
+           f"I'll call once more at {again:%H:%M}." if again else
            "I've stopped calling about this. It's still waiting for you in Claude." if why == "silent" else
            "That was the second try, so I've stopped calling about this. It's still waiting for you in Claude.")
     fields = [{"name": f"{MISSED_KINDS[j['kind']]} · {j.get('title') or j['folder']}",
@@ -464,7 +465,7 @@ def missed_card(items, why, again):
 
 
 async def tell_missed(jobs_, why, again):
-    items = [j for j in jobs_ if j["kind"] in MISSED_KINDS]  # alerts have their own message; tests none
+    items = [j for j in jobs_ if j["kind"] in MISSED_KINDS]  # alerts have their own message
     if not items or not config.MISSED_CALL_DISCORD or (config.DRY_RUN and os.getenv("CALLME_ALERT_TEST") != "1"):
         return
     secret = relay_link.board_secret()

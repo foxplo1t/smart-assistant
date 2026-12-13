@@ -36,6 +36,12 @@ The PC is optional. When it is on, a second component phones the user when a Cla
 **Home security**
 - Wi-Fi watch: alerts on Discord when a device it doesn't know joins the home Wi-Fi, with its name and whether it looks like a Samsung Galaxy. One press marks a device as known or watches it; a watched device alerts every time it arrives, and the PC phones the owner if it is on, and it alerts again when it leaves. Nothing is said on the Echo.
 
+**Phone calls** (on the PC, through a Greek Telnyx number)
+- When a Claude Code session is waiting for the owner and they have been away from the PC for 10 minutes, it phones them, reads the question in a British voice tuned for phone audio, and passes the spoken answer back to the session after a read-back and a "yes". Permission prompts and multiple-choice questions work the same way.
+- Understands replies in English and Greek: the provider's recognition (Deepgram) plus a local Whisper model on the PC that re-checks longer answers and drops made-up repeated words.
+- Phones about home alerts from the board too; if the call server isn't running, a small watcher started at logon opens it when the board has something to say.
+- An unanswered call, or one where no reply was heard after two tries, is posted on Discord with what was waiting and in which project, and is tried once more ten minutes later. Optional voicemail detection on the PC (the beep or the network's greeting) hangs up on voicemail at once.
+
 **Operations**
 - Signed over-the-air firmware updates with automatic rollback.
 - Secrets encrypted at rest with a key held in the chip's eFuse.
@@ -129,6 +135,8 @@ release.py               Signs and publishes firmware updates
 server.py, hook.py       call-me: phone calls for Claude Code sessions
 speech.py, providers.py  call-me: speech handling and telephony providers
 local_stt.py             call-me: local Whisper fallback for speech recognition
+voicemail.py             call-me: tells a voicemail from the owner (greeting or beep)
+callme_watch.py          call-me: starts the call server when the board phones and it isn't running
 profile_build.py         One-off generation of the owner's writing profile
 timetable.py             Imports the semester timetable into the calendar (format: timetable.example.json)
 tests/                   Simulated end-to-end tests (no real calls or messages)
@@ -154,6 +162,8 @@ Run the tests (no hardware, network services or phone calls needed):
 .venv\Scripts\python tests\sim_test.py
 .venv\Scripts\python tests\sim_telnyx_test.py
 .venv\Scripts\python tests\speech_test.py
+.venv\Scripts\python tests\voicemail_test.py
+.venv\Scripts\python tests\sim_watch_test.py
 ```
 
 Build the firmware:
@@ -188,7 +198,7 @@ Relay setup, including the Discord application and the Cloudflare Tunnel, is des
 
 ## Status
 
-The email, calendar, Discord, Echo and update features are in daily use. Outbound phone calls are built and tested in simulation, and are waiting on a phone number being provisioned.
+The email, calendar, Discord, Echo and update features are in daily use. Outbound phone calls went live on a Greek number in December 2026.
 
 ## Author
 
