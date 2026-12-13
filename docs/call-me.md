@@ -35,7 +35,7 @@ From a shell:
 | `IDLE_MINUTES_BEFORE_CALL` | 5 | Grace period before calling |
 | `CALL_ONLY_WHEN_AWAY_FROM_PC` | true | Also require no keyboard/mouse input for the grace period |
 | `NO_CALLS_AFTER_PHONE_APP_MINUTES` | 30 | You messaged Claude from another device (e.g. the Claude app on your phone) while this PC was idle: no calls for this long, unless you use the PC again |
-| `QUIET_HOURS` | empty | e.g. `23-08`: never call in those hours |
+| `QUIET_HOURS` | empty | e.g. `23-08`: never call in those hours. The morning part (from 04:00) ends early once you're up: a message to Claude from any device, or use of the PC, since 04:00. Home alerts from the board's Wi-Fi watch still phone at any hour |
 | `MAX_CALLS_PER_HOUR` | 8 | Safety cap |
 | `RETRY_MINUTES` | 10 | One retry when you don't pick up |
 | `TTS_VOICE` / `SPEECH_LANGUAGE` | Polly.Matthew-Neural / en-US | Voice and recognition language |

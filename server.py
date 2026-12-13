@@ -70,8 +70,14 @@ def on_other_device():
     return since < config.REMOTE_QUIET_MINUTES * 60 and config.pc_idle_seconds() >= since - 5
 
 
+def last_active():
+    """When you last showed you're up: a message to Claude from any device, or input on this PC."""
+    return max([time.time() - config.pc_idle_seconds(), state.get("remote_at") or 0.0] + list(typed_at.values()))
+
+
 def paused_reason():
-    return config.calls_paused() or ("you're using Claude on another device" if on_other_device() else "")
+    return (config.calls_paused(last_active()) or
+            ("you're using Claude on another device" if on_other_device() else ""))
 
 
 def resolve(job, **result):

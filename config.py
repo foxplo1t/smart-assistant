@@ -65,8 +65,11 @@ SUMMARIZER = env("SUMMARIZER", "claude").lower()
 MACHINE_DETECTION = _bool("MACHINE_DETECTION", "false")
 # Only call if you've also been away from the keyboard/mouse for the grace period.
 AWAY_CHECK = _bool("CALL_ONLY_WHEN_AWAY_FROM_PC", "true")
-# e.g. "23-08": never call between 23:00 and 08:00 (local time). Empty = call any time.
+# e.g. "23-08": never call between 23:00 and 08:00 (local time). Empty = call any time. The morning
+# part ends early once you're up: a message to Claude (from any device) or use of this PC since
+# AWAKE_FROM (04:00). Never later than the end given.
 QUIET_HOURS = env("QUIET_HOURS", "")
+AWAKE_FROM_MIN = 4 * 60
 # Safety cap against runaway call loops.
 MAX_CALLS_PER_HOUR = int(env("MAX_CALLS_PER_HOUR", "8"))
 # Home alerts from the board (its Wi-Fi watch): this server collects them from the relay and phones.
@@ -121,24 +124,32 @@ def snoozed_until():
         return 0.0
 
 
-def in_quiet_hours(now=None):
-    m = re.fullmatch(r"\s*(\d{1,2})(?::(\d{2}))?\s*-\s*(\d{1,2})(?::(\d{2}))?\s*", QUIET_HOURS or "")
+def in_quiet_hours(now=None, last_active=0.0, hours=None):
+    """Inside the quiet hours, unless it's the morning part (from AWAKE_FROM to the end) and you've
+    been active since AWAKE_FROM today (last_active: unix time of your last message or PC use)."""
+    m = re.fullmatch(r"\s*(\d{1,2})(?::(\d{2}))?\s*-\s*(\d{1,2})(?::(\d{2}))?\s*",
+                     QUIET_HOURS if hours is None else hours or "")
     if not m:
         return False
     now = now or datetime.now()
     start = int(m.group(1)) * 60 + int(m.group(2) or 0)
     end = int(m.group(3)) * 60 + int(m.group(4) or 0)
     cur = now.hour * 60 + now.minute
-    return start <= cur < end if start <= end else (cur >= start or cur < end)
+    quiet = start <= cur < end if start <= end else (cur >= start or cur < end)
+    if quiet and AWAKE_FROM_MIN <= cur < end and last_active:
+        since = now.replace(hour=AWAKE_FROM_MIN // 60, minute=AWAKE_FROM_MIN % 60, second=0, microsecond=0)
+        if last_active >= since.timestamp():
+            return False  # you're already up
+    return quiet
 
 
-def calls_paused():
-    """Reason calls are currently not allowed, or '' if they are."""
+def calls_paused(last_active=0.0):
+    """Reason calls are currently not allowed, or '' if they are. last_active: see in_quiet_hours."""
     if DISABLED_FILE.exists():
         return "turned off"
     if snoozed_until():
         return "snoozed until " + datetime.fromtimestamp(snoozed_until()).strftime("%H:%M")
-    if in_quiet_hours():
+    if in_quiet_hours(last_active=last_active):
         return f"quiet hours ({QUIET_HOURS})"
     return ""
 
