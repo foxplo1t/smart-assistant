@@ -173,8 +173,9 @@ class Telnyx:
     def gather(self, action, text, hints, stream_url=None, quick=False):
         vr = VoiceResponse()
         start_stream(vr, stream_url, codec="PCMU")  # 8 kHz mu-law, what local_stt.py reads
-        # Silence that ends a reply: 1 s for a short one (yes/no, an option), 2 s for your own words.
-        g = Gather(input="speech", timeout=config.LISTEN_SECONDS, speech_timeout=1 if quick else 2,
+        # Silence that ends a reply: 1 s (it was 2 s, which felt slow; a reply cut short is read back
+        # and can be corrected with "No, ...").
+        g = Gather(input="speech", timeout=config.LISTEN_SECONDS, speech_timeout=1,
                    language=config.SPEECH_LANGUAGE, transcription_engine="Deepgram",
                    model=config.SPEECH_MODEL, keyterms=hints, action=action, method="POST")
         say_parts(g, text)

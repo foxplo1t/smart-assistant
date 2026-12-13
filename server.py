@@ -565,7 +565,6 @@ def free_answer(job):
     return job["stage"] == "answer" and job["kind"] in ("question", "test")
 
 
-LOCAL_SURE = -0.3  # a PC reading scoring at least this replaces the phone's English in a free answer
 REPLY_DIR = config.BASE / "logs" / "replies"  # gitignored; only on this PC
 REPLY_KEEP = 40
 
@@ -589,7 +588,7 @@ async def hear_locally(job):
     since, audio = call.get("listen_from"), call.get("audio")
     if not since or not audio:
         return None
-    await asyncio.sleep(0.3)  # the last frames of the reply may still be on their way
+    await asyncio.sleep(0.15)  # the last frames of the reply may still be on their way
     data = b"".join(chunk for t, chunk in list(audio) if t >= since - 0.5)
     keep_reply_audio(job, data)
     try:
@@ -938,12 +937,13 @@ async def gather(request: Request, jid: str):
         fits = understood(job, heard) and not free
         use = local and not short_sure and (
             not heard or unclear or (local["language"] == "el" and not fits)
-            or (free and local["score"] >= LOCAL_SURE) or (not free and understood(job, local["text"])))
+            or (free and local.get("sure")) or (not free and understood(job, local["text"])))
         if local and not use:
-            log.info(f"Job {jid} the PC heard {local['text']!r} ({local['language']}, score {local['score']}); "
+            log.info(f"Job {jid} the PC heard {local['text']!r} ({local['language']}, {local.get('by')} "
+                     f"{local['score']}); "
                      "kept the phone's")
         if use:
-            log.info(f"Job {jid} heard on the PC: {local['text']!r} ({local['language']}, score {local['score']}, "
+            log.info(f"Job {jid} heard on the PC: {local['text']!r} ({local['language']}, {local.get('by')} {local['score']}, "
                      f"{local['seconds']}s)"
                      f" instead of {heard!r}")
             heard, unclear = local["text"], False
@@ -1062,6 +1062,9 @@ def handle_ask(job, heard):
         if speech.is_reject(heard):
             job["stage"] = "answer"
             return ask(job, f"{P.AGAIN_SHORT} {current_question(job)}")
+        fixed = speech.correction(heard)  # "No, option two."
+        if fixed:
+            heard = fixed
     stop = readback_limit(job)
     if stop:
         return stop

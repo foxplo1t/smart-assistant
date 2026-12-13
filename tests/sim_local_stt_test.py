@@ -89,7 +89,7 @@ def main():
                CALLME_OVERRIDE_TELNYX_FROM_NUMBER="+302100000000", CALLME_OVERRIDE_TELNYX_API_KEY="KEYTEST_x",
                CALLME_OVERRIDE_IDLE_MINUTES_BEFORE_CALL="0.01", CALLME_OVERRIDE_CALL_ONLY_WHEN_AWAY_FROM_PC="false",
                CALLME_OVERRIDE_SUMMARIZER="heuristic", CALLME_OVERRIDE_BATCH_SECONDS="2",
-               CALLME_OVERRIDE_QUIET_HOURS="none", CALLME_OVERRIDE_MAX_CALLS_PER_HOUR="50",
+               CALLME_OVERRIDE_QUIET_HOURS="none", CALLME_OVERRIDE_MAX_CALLS_PER_HOUR="50", CALLME_OVERRIDE_AZURE_STT="0",
                CALLME_OVERRIDE_LOCAL_STT_WAIT_SECONDS="30")  # the first use loads the model
     srv = subprocess.Popen([sys.executable, "-m", "uvicorn", "server:app", "--port", str(T.PORT), "--log-level",
                             "warning"], cwd=T.BASE, env=env)

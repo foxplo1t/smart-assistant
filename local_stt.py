@@ -17,6 +17,7 @@ import time
 
 import numpy as np
 
+import azure_stt
 import config
 
 log = config.get_logger()
@@ -34,6 +35,7 @@ TOKENS_PER_S = {"en": 7, "el": 20}
 # context before, but Whisper then copied it ("will it be like a change?" for "Άστο όπως είναι").
 GREEK_CONTEXT = "Ναι. Όχι."
 BEAM = 5
+WHISPER_SURE = -0.3  # score at which a reading in your own words replaces the phone's English
 RATE = 16000
 
 _lock = threading.Lock()
@@ -140,6 +142,21 @@ def speech_only(audio):
         return None
     chunks, _meta = collect_chunks(audio, stamps)
     return np.concatenate(chunks)[-int(MAX_SPEECH_S * RATE):]
+
+
+def speech_span(audio, pad_s=0.6):
+    """`audio` from just before the first speech to just after the last, unchanged in between (Azure
+    reads a short word better with its natural surroundings than from speech_only's spliced chunks)."""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    stamps = get_speech_timestamps(audio, VadOptions(min_silence_duration_ms=400, speech_pad_ms=200))
+    if not stamps:
+        return None
+    # A short blip seconds before the reply (a noise while the question played) is left out.
+    while len(stamps) > 1 and stamps[0]["end"] - stamps[0]["start"] < 0.5 * RATE \
+            and stamps[1]["start"] - stamps[0]["end"] > 1.5 * RATE:
+        stamps = stamps[1:]
+    pad = int(pad_s * RATE)
+    return audio[max(0, stamps[0]["start"] - pad):stamps[-1]["end"] + pad][-int((MAX_SPEECH_S + 2) * RATE):]
 
 
 def first_period(seq):
@@ -253,15 +270,28 @@ def transcribe(ulaw: bytes, hints: str = "", wait_s: float = 20.0):
     audio = ulaw_to_pcm16k(ulaw)
     if len(audio) < RATE // 3:
         return None
+    speech = speech_only(audio)
+    if speech is None:
+        return None  # nothing that sounds like speech
+    if azure_stt.ENABLED:  # better at Greek than Whisper on phone audio; Whisper if it can't be reached
+        try:
+            r = azure_stt.recognize(speech_span(audio), known_reply)
+            if r is None or _JUNK.match(r[0]):
+                log.info(f"Azure recognition heard no words{f' ({r[0]!r})' if r else ''}")
+                return None
+            text, _lang, conf = r
+            text = text.rstrip(",")
+            return {"text": text, "language": "el" if GREEK.search(text) else "en", "by": "azure",
+                    "seconds": round(time.time() - t0, 2), "score": round(conf, 2), "sure": conf >= azure_stt.SURE}
+        except Exception as e:  # noqa: BLE001
+            log.warning(f"Azure recognition failed ({type(e).__name__}: {e}); using Whisper")
     m = _get(wait_s)
     if m is None:
         return None
     _last_used = time.time()
-    speech = speech_only(audio)
-    if speech is None:
-        return None  # nothing that sounds like speech
     text, lang, score, no_speech = _recognize(m, speech, hints)
     if not text or _JUNK.match(text) or score < -1.0 or (no_speech > 0.6 and score < -0.5):
         log.info(f"Local recognition discarded {text!r} (score {score:.2f}, no-speech {no_speech:.2f})")
         return None
-    return {"text": text, "language": lang, "seconds": round(time.time() - t0, 2), "score": round(score, 2)}
+    return {"text": text, "language": lang, "seconds": round(time.time() - t0, 2), "score": round(score, 2),
+            "sure": score >= WHISPER_SURE, "by": "whisper"}

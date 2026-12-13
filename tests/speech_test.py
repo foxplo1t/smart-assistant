@@ -101,6 +101,14 @@ def main():
     check("correction: Όχι, είπα ναι", speech.correction("Όχι, είπα ναι.") == "ναι.")
     check("correction: plain no isn't one", speech.correction("No.") is None)
     check("correction: 'Nobody' isn't one", speech.correction("Nobody knows.") is None)
+    # Azure readings: a known call word first, then confidence with a small Greek lead.
+    import azure_stt
+    k = local_stt.known_reply
+    check("azure: Greek over close English", azure_stt.choose([("Ναι καντο.", "el", 0.36), ("May Canto.", "en", 0.43)], k)[1] == "el")
+    check("azure: clear English wins", azure_stt.choose([("Γεια σου.", "el", 0.26), ("Yes.", "en", 0.87)], k)[0] == "Yes.")
+    check("azure: known word wins", azure_stt.choose([("Όχι.", "el", 0.6), ("Oh, he.", "en", 0.8)], k)[0] == "Όχι.")
+    check("azure: a guess is dropped", azure_stt.choose([("Είναι πολύ σημαντικό.", "el", 0.09), ("Ma'am.", "en", 0.17)], k) is None)
+    check("azure: nothing heard", azure_stt.choose([("", "el", 0.0), ("", "en", 0.0)], k) is None)
     # Greek clauses get the Greek voice.
     check("voice parts: Greek answer read back",
           speech.voice_parts("I have: Ανέβασέ το στο GitHub. Shall I send it?")
