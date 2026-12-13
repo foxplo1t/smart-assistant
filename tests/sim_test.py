@@ -293,6 +293,39 @@ def scenario_no_answer_retry():
     end_call(call2, "no-answer")
     t.join(8)
     check("gives up after the retry", "gave up" in str(r.get("res")), r)
+    time.sleep(0.5)
+    sent = [m for m in fake_relay["sent"] if m["id"].startswith("missed-")]
+    check("each missed call is posted on Discord", len(sent) == 2, sent)
+    if len(sent) == 2:
+        first, last = sent
+        check("first: when it called, and when it calls again",
+              "you didn't answer" in first["lines"][0] and "once more at" in first["lines"][1], first)
+        check("it says what was waiting, and where",
+              first["fields"][0]["name"] == "Waiting for your reply · phi" and first["fields"][0]["value"] == "Q?", first)
+        check("second: it has stopped calling", "stopped calling" in last["lines"][1] and last["id"] != first["id"], last)
+
+
+def scenario_voicemail():
+    print("\n-- your voicemail answers: hang up, call again later --")
+    t, r = in_background("/internal/stop", {"session_id": "V", "cwd": "C:/w/vee", "last_assistant_message": "Q?"})
+    call = wait_call()
+    answer_call(call)
+    _, xml = say(call, call["jobs"][0], "Ο συνδρομητής που καλέσατε δεν είναι διαθέσιμος. Αφήστε το μήνυμά σας.")
+    check("the voicemail greeting ends the call, silently", "<Hangup" in xml and "<Say" not in xml, xml)
+    c = local("/internal/debug/call", method="GET").get("call")
+    check("the call is marked as voicemail", c and c.get("voicemail"), c)
+    end_call(call)
+    time.sleep(0.5)
+    call2 = wait_call()
+    check("called again later, like a missed call", call2 and call2["sid"] != call["sid"], call2)
+    vm = [m for m in fake_relay["sent"] if m["id"].startswith("missed-") and "voicemail" in m["lines"][0]]
+    check("Discord says your voicemail answered", len(vm) == 1, fake_relay["sent"][-1:])
+    answer_call(call2)
+    say(call2, call2["jobs"][0], "Blue.")
+    _, xml = say(call2, call2["jobs"][0], "Yes.")
+    end_call(call2)
+    t.join(8)
+    check("your answer on the second call gets through", "Blue" in str(r.get("res")), r)
 
 
 def scenario_snooze():
@@ -330,7 +363,7 @@ def scenario_security():
 
 
 ALERT_PORT = 8798
-fake_relay = {"alerts": [], "polls": 0}
+fake_relay = {"alerts": [], "polls": 0, "sent": []}
 
 
 def start_fake_relay():
@@ -342,8 +375,17 @@ def start_fake_relay():
             pass
 
         def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length") or 0))
-            ok = self.path == "/relay/pc.php" and len(self.headers.get("X-Board-Sig", "")) == 64
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            signed = len(self.headers.get("X-Board-Sig", "")) == 64
+            if self.path == "/relay/send.php" and signed:
+                fake_relay["sent"].append(json.loads(raw))
+                body = b'{"ok": true, "msg": "1"}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            ok = self.path == "/relay/pc.php" and signed
             fake_relay["polls"] += ok
             body = json.dumps({"ok": True, "alerts": fake_relay["alerts"]} if ok else {"error": "no"}).encode()
             self.send_response(200 if ok else 401)
@@ -406,6 +448,7 @@ def main():
         scenario_permission()
         scenario_ask()
         scenario_no_answer_retry()
+        scenario_voicemail()
         scenario_security()
         scenario_home_alert()
         scenario_snooze()  # last: leaves the sim server snoozed

@@ -167,11 +167,42 @@ def main():
         code, xml = T.telnyx("/twilio/gather" + T.q(j), sid)
         check("nothing said: still 'didn't catch that'", "didn't catch that" in xml, xml)
         ws.close()
+        T.local("/internal/typed", {"session_id": "L3"})  # done before the call ends: no call-back
         T.telnyx("/twilio/status" + T.q(j), dict(sid, CallStatus="completed"))
-        T.local("/internal/typed", {"session_id": "L3"})
+        t.join(5)
+
+        print("-- voicemail answers: the PC hears it and hangs up --")
+        greeting = say_wav("The person you have called is not available. Please leave a message after the tone.",
+                           tmp / "vm.wav")
+        tone = (8000 * np.sin(2 * np.pi * 1000 * np.arange(4000) / 8000)).astype(np.int16)
+        t, r = T.bg("/internal/stop", {"session_id": "L4", "cwd": "C:/w/vm", "last_assistant_message": "Done. Next?"})
+        for _ in range(50):  # the last scenario's call may still be the current one for a moment
+            call = T.wait_call()
+            if call and not call["jobs"][0].get("final"):
+                break
+            time.sleep(0.2)
+        j = call["jobs"][0]
+        sid = {"CallSid": "v3:local-4"}
+        code, xml = T.telnyx("/twilio/voice" + T.q(j), dict(sid, AccountSid="acct-1"))
+        ws = open_stream(xml)
+        stream_reply(ws, np.concatenate([greeting, tone]), silence_s=0.3)
+        c = None
+        for _ in range(60):
+            c = T.local("/internal/debug/call", method="GET").get("call")
+            if c and c.get("voicemail"):
+                break
+            time.sleep(0.25)
+        check("the PC recognises the voicemail and hangs up", c and c.get("voicemail"), c)
+        code, xml = T.telnyx("/twilio/gather" + T.q(j), sid)
+        check("anything after that just hangs up", "<Hangup" in xml and "<Say" not in xml, xml)
+        ws.close()
+        T.telnyx("/twilio/status" + T.q(j), dict(sid, CallStatus="completed"))
+        time.sleep(0.5)
+        T.local("/internal/typed", {"session_id": "L4"})  # the retry would come in 10 minutes
         t.join(5)
         log = (state / "sim.log").read_text(encoding="utf-8", errors="replace")
         check("log says when the PC's version was used", "heard on the PC" in log, log[-1500:])
+        check("log says why it was voicemail", "Reached your voicemail" in log and "calling again" in log, log[-1500:])
     finally:
         srv.terminate()
         shutil.rmtree(tmp, ignore_errors=True)

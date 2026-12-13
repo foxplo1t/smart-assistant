@@ -15,6 +15,7 @@ import secrets
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 import urllib.error
 import urllib.request
 import uuid
@@ -27,6 +28,7 @@ from twilio.twiml.voice_response import VoiceResponse
 
 import config
 import local_stt
+import voicemail
 import phrases as P
 import providers
 import relay_link
@@ -404,16 +406,117 @@ async def run_call(batch):
     if not left:
         return
     if left[0]["attempt"] == 1 and left[0]["kind"] != "test":
-        if call["answered"]:  # you hung up early: try the rest again soon
+        again = datetime.now() + timedelta(minutes=config.RETRY_MINUTES)
+        if call.get("voicemail"):
+            log.info(f"It was your voicemail; calling again in {config.RETRY_MINUTES:g} minutes")
+            asyncio.create_task(retry_later(left))
+            asyncio.create_task(tell_missed(left, True, again))
+        elif call["answered"]:  # you hung up early: try the rest again soon
             for j in left:
                 j["attempt"] = 2
                 await queue.put(j)
         else:
             log.info(f"No answer; retrying in {config.RETRY_MINUTES:g} minutes")
             asyncio.create_task(retry_later(left))
+            asyncio.create_task(tell_missed(left, False, again))
     else:
+        asyncio.create_task(tell_missed(left, bool(call.get("voicemail")), None))
         for j in left:
             finish(j, "gave up: no answer")
+
+
+# =============================== missed calls -> Discord ===============================
+MISSED_KINDS = {"question": "Waiting for your reply", "permission": "Asking for permission",
+                "ask": "Asking you to choose"}
+
+
+def short(text, limit):
+    text = " ".join(str(text or "").split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = max(cut.rfind(". "), cut.rfind("? "), cut.rfind("! "))
+    return cut[:end + 1] if end > limit // 2 else cut.rsplit(" ", 1)[0] + " …"
+
+
+def missed_card(items, voicemail_, again):
+    """The Discord message for a call you didn't take: what it was about, and what happens next."""
+    how = "your voicemail answered" if voicemail_ else "you didn't answer"
+    nxt = (f"I'll call once more at {again:%H:%M}." if again else
+           "That was the second try, so I've stopped calling about this. It's still waiting for you in Claude.")
+    fields = [{"name": f"{MISSED_KINDS[j['kind']]} · {j.get('title') or j['folder']}",
+               "value": short(j.get("details") or j.get("question"), 700)} for j in items[:5]]
+    if len(items) > 5:
+        fields.append({"name": f"And {len(items) - 5} more", "value": "Open Claude on the PC to see them."})
+    return {"id": f"missed-{items[0]['id']}-{'1' if again else '2'}",
+            "title": "Missed call" if len(items) == 1 else f"Missed call · {len(items)} things waiting",
+            "color": "orange", "lines": [f"I called at {datetime.now():%H:%M} and {how}.", nxt], "fields": fields,
+            "source": {"name": "Claude, from your PC"},
+            "time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+async def tell_missed(jobs_, voicemail_, again):
+    items = [j for j in jobs_ if j["kind"] in MISSED_KINDS]  # alerts have their own message; tests none
+    if not items or not config.MISSED_CALL_DISCORD or (config.DRY_RUN and os.getenv("CALLME_ALERT_TEST") != "1"):
+        return
+    secret = relay_link.board_secret()
+    if not secret:
+        return
+    url = config.env("RELAY_URL") or relay_link.DEFAULT_URL
+    try:
+        status, j = await asyncio.to_thread(relay_link.post, url, "send", secret, missed_card(items, voicemail_, again), 20)
+        if status != 200:
+            raise RuntimeError(f"HTTP {status} {j}")
+        log.info("Missed call posted on Discord")
+    except Exception as e:  # noqa: BLE001
+        log.warning(f"Couldn't post the missed call on Discord: {e}")
+
+
+# =============================== voicemail (worked out here, see voicemail.py) ===============================
+VM_CHECKS_S = (3.5, 6.5, 10.0)  # seconds after the audio starts
+
+
+def silent_hangup():
+    vr = VoiceResponse()
+    vr.hangup()
+    return twiml(vr)
+
+
+async def voicemail_reached(call, why, hang_up=True):
+    if call.get("voicemail"):
+        return
+    call["voicemail"] = True
+    log.info(f"Reached your voicemail ({why}); hanging up")
+    if not hang_up:
+        return  # the webhook answering now hangs up
+    try:
+        await asyncio.to_thread(PROV.hangup, call["sid"], call.get("account_sid"))
+    except Exception as e:  # noqa: BLE001 - the next webhook hangs up instead
+        log.warning(f"Couldn't hang up right away ({type(e).__name__}: {e}); hanging up at the next step")
+
+
+async def watch_for_voicemail(call):
+    """The first 10 s of your side of the call: a voicemail beep or greeting ends the call."""
+    t0 = time.time()
+    for at in VM_CHECKS_S:
+        await asyncio.sleep(max(0.0, t0 + at - time.time()))
+        if call.get("ended") or call.get("replied") or call.get("voicemail"):
+            return
+        data = b"".join(chunk for _, chunk in list(call.get("audio") or []))
+        if not data:
+            continue
+        try:
+            pcm = local_stt.ulaw_to_pcm16k(data)
+            if await asyncio.to_thread(voicemail.has_beep, pcm):
+                await voicemail_reached(call, "voicemail beep")
+                return
+            got = await asyncio.wait_for(asyncio.to_thread(local_stt.transcribe, data, "", 8.0), timeout=10)
+        except Exception as e:  # noqa: BLE001 - never let the watch break a call
+            log.warning(f"Voicemail check failed: {type(e).__name__}: {e}")
+            return
+        if got and voicemail.is_voicemail_text(got["text"]) and not call.get("replied"):
+            await voicemail_reached(call, f"greeting: {got['text']!r}")
+            return
 
 
 # =============================== local speech recognition ===============================
@@ -676,7 +779,7 @@ if config.DRY_RUN:  # test-only introspection (tests/sim_test.py); never exists 
         call = state["call"]
         if not call or not call.get("sid"):
             return {"call": None}
-        return {"call": {"sid": call["sid"], "answered": call["answered"],
+        return {"call": {"sid": call["sid"], "answered": call["answered"], "voicemail": call.get("voicemail"),
                          "jobs": [{"id": j["id"], "secret": j["secret"], "kind": j["kind"],
                                    "final": j.get("final")} for j in call["jobs"]]}}
 
@@ -708,6 +811,8 @@ async def media_stream(ws: WebSocket, jid: str, key: str):
                     log.warning(f"Unexpected call audio format {enc}; the PC can't read it")
                     break
                 local_stt.warm()
+                if not call.get("vm_watch"):
+                    call["vm_watch"] = asyncio.create_task(watch_for_voicemail(call))
             elif event == "media":
                 m = msg.get("media") or {}
                 if str(m.get("track", "inbound")).startswith("inbound"):
@@ -741,6 +846,7 @@ async def voice(request: Request, jid: str):
         vr.hangup()
         return twiml(vr)
     call["answered"] = True
+    call["account_sid"] = p.get("AccountSid")
     log.info(f"You answered the call ({len(call['jobs'])} item(s))")
     if job["kind"] == "alert":  # a home alert: said twice, nothing to answer
         finish(job, "alert said")
@@ -765,8 +871,14 @@ async def gather(request: Request, jid: str):
     job = jobs.get(jid)
     if not job:
         return hangup(P.EXPIRED)
+    call = job.get("call") or {}
+    if call.get("voicemail"):
+        return silent_hangup()
     heard = providers.speech_result(p)
     log.info(f"Job {jid} heard: {heard!r} (confidence {p.get('Confidence')})")
+    if not call.get("replied") and voicemail.is_voicemail_text(heard):
+        await voicemail_reached(call, f"the phone heard {heard!r}", hang_up=False)
+        return silent_hangup()
 
     try:
         confidence = float(p.get("Confidence") or 1.0)
@@ -784,6 +896,11 @@ async def gather(request: Request, jid: str):
             log.info(f"Job {jid} heard on the PC: {local['text']!r} ({local['language']}, {local['seconds']}s)"
                      f" instead of {heard!r}")
             heard, unclear = local["text"], False
+            if not call.get("replied") and voicemail.is_voicemail_text(heard):
+                await voicemail_reached(call, f"the PC heard {heard!r}", hang_up=False)
+                return silent_hangup()
+    if heard and not unclear and understood(job, heard):
+        call["replied"] = True  # it's you: the voicemail watch can stop
 
     if not heard or unclear:
         job["silences"] += 1

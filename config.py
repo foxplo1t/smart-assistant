@@ -71,6 +71,8 @@ QUIET_HOURS = env("QUIET_HOURS", "")
 MAX_CALLS_PER_HOUR = int(env("MAX_CALLS_PER_HOUR", "8"))
 # Home alerts from the board (its Wi-Fi watch): this server collects them from the relay and phones.
 ALERT_CALLS = env("ALERT_CALLS", "true").lower() not in ("0", "false", "no", "off")
+# A call you didn't answer (or that reached your voicemail) is posted on Discord through the relay.
+MISSED_CALL_DISCORD = env("MISSED_CALL_DISCORD", "true").lower() not in ("0", "false", "no", "off")
 # After you send a message from another device (e.g. the Claude app on your phone), don't call for
 # this many minutes, unless you're back at the PC. 0 = off.
 REMOTE_QUIET_MINUTES = float(env("NO_CALLS_AFTER_PHONE_APP_MINUTES", "30"))

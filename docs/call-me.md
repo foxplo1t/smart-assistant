@@ -62,6 +62,11 @@ After changing `.env`, restart the server with `/callme stop`. The next Claude s
   - The model (~1.6 GB, Hugging Face cache) loads while the phone rings and unloads after `LOCAL_STT_IDLE_MINUTES`. If it's missing or slower than `LOCAL_STT_WAIT_SECONDS`, calls carry on with the provider's result.
 - **Logs:** `calls.log` (rotating, phone numbers and secrets masked), plus `logs/` for the server, tunnel and hook.
 
+## Voicemail and missed calls
+The provider's answering-machine detection is off (it held the voice back up to 6 s), so the PC works it out itself from the call's audio while the voice is already talking (`voicemail.py`). In the first 10 seconds it looks for the voicemail beep (one steady pure tone of 0.2 s or more) and for the network's greeting in Greek or English ("Ο συνδρομητής που καλέσατε δεν είναι διαθέσιμος", "leave a message after the tone"), from the phone's recognition and the PC's. Either one hangs up right away and counts the call as not answered, so you're called again after `RETRY_MINUTES`. Long talking alone doesn't count: that could be you asking who it is. Once you've given a reply it understood, the watch stops.
+
+A call you didn't answer, or that reached your voicemail, is posted on Discord through the relay: when it called, what was waiting (up to 5 things, each with its project and the message), and whether it calls once more (and when) or has stopped. Home alerts aren't posted again (the board already sent them), and test calls aren't posted. `MISSED_CALL_DISCORD=false` turns this off.
+
 ## Home alerts from the board
 While the server runs it also checks the relay every 15 seconds (`pc.php`) for alerts the board left there, such as a watched phone joining the home Wi-Fi. Each one is a short call that says the alert twice and hangs up; there is nothing to answer. Alerts ignore snooze and quiet hours, but not `/callme off`, and count towards `MAX_CALLS_PER_HOUR`. When the PC is off there is no call, only the Discord alert. `ALERT_CALLS=false` in `.env` turns this off.
 

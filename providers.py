@@ -116,6 +116,9 @@ class Twilio:
         except Exception:
             return None
 
+    def hangup(self, sid, account_sid=None):
+        self.client().calls(sid).update(status="completed")
+
 
 # =============================== Telnyx ===============================
 class Telnyx:
@@ -181,6 +184,13 @@ class Telnyx:
         sid = next((data.get(k) for k in ("call_sid", "sid", "CallSid", "call_control_id") if data.get(k)), None)
         return sid or "pending-" + uuid.uuid4().hex  # real CallSid is learned from the first webhook
 
+    def hangup(self, sid, account_sid=None):
+        """TeXML "Update call"; the account id comes from the call's own webhooks."""
+        acct = account_sid or config.TELNYX_ACCOUNT_SID
+        if not acct or sid.startswith("pending-"):
+            raise ProviderError("no account id for this call yet")
+        self._req("POST", f"/texml/Accounts/{acct}/Calls/{sid}", {"Status": "completed"})
+
     def fetch_status(self, sid):
         if not config.TELNYX_ACCOUNT_SID or sid.startswith("pending-"):
             return None
@@ -195,8 +205,13 @@ class DryRun(Twilio):
     """Tests: Twilio-style signing, but no real calls."""
     name = "dry-run"
 
+    hung_up = []
+
     def place_call(self, voice_url, status_url):
         return "CA" + uuid.uuid4().hex
+
+    def hangup(self, sid, account_sid=None):
+        self.hung_up.append(sid)
 
     def fetch_status(self, sid):
         return None
@@ -208,6 +223,9 @@ class DryRunTelnyx(Telnyx):
 
     def place_call(self, voice_url, status_url):
         return "pending-" + uuid.uuid4().hex
+
+    def hangup(self, sid, account_sid=None):
+        pass
 
     def fetch_status(self, sid):
         return None
