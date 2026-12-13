@@ -416,7 +416,9 @@ static std::string weather() {
 }
 
 // alarm: the morning one (or ECHO ALARM): the Echo plays the wake-up alarm if you're home.
-static void send(long seq, bool manual, void (*freeLink)(), bool alarm) {
+// ifNeeded: the morning one decides after reading the calendar: an empty day (or nothing before the
+// afternoon) gets the briefing quietly, no alarm and no ping. A calendar it couldn't read rings.
+static void send(long seq, bool manual, void (*freeLink)(), bool alarm, bool ifNeeded = false) {
   crash::doing("writing the morning briefing");
   freeLink();
   long long now = time(nullptr);
@@ -436,6 +438,8 @@ static void send(long seq, bool manual, void (*freeLink)(), bool alarm) {
     b.tomorrow = cal::dayLines(events, cal::nextDay(today));
     state = calState;
     err = calError;
+    if (ifNeeded && calendarOn() && state == "ok")
+      alarm = travel::needsAlarm(profile(), today, events, times().leadMin);
   }
   b.weather = weather();
   b.mail = relay::digestSnapshot();
@@ -475,7 +479,7 @@ static void send(long seq, bool manual, void (*freeLink)(), bool alarm) {
   relayproto::Extra extra;
   extra.color = "blue";
   if (!b.weather.empty()) extra.fields.push_back({"Weather", b.weather});
-  extra.silent = manual;  // asked for: no ping. The morning one pings, as a wake-up.
+  extra.silent = manual || !alarm;  // asked for, or a day with no alarm: no ping. The alarm one pings.
   std::string id = "m" + std::to_string(ymd(now)) +
                    (seq > 0 ? "k" + std::to_string(seq) : manual ? "u" + std::to_string((long)(now % 100000)) : "");
   std::vector<echo::Part> say;
@@ -495,6 +499,9 @@ static void send(long seq, bool manual, void (*freeLink)(), bool alarm) {
                     "it is, for up to an hour.)");
   }
   std::vector<relayproto::Button> buttons;
+  if (!alarm && !manual)
+    lines.push_back("(No alarm today: nothing on your calendar needs you up before 12:00. A \"Wake up\" event in "
+                    "the calendar sets one.)");
   if (ring) buttons.push_back({"up:" + std::to_string(ymd(now)), "I'm up", "success"});
   relay::notify(id, "Good morning: " + b.day, lines, buttons, extra);
   if (ring) echo::startAlarm(std::to_string(ymd(now)), say);
@@ -688,7 +695,7 @@ void tick(void (*freeLink)()) {
     std::lock_guard<std::mutex> l(mu);
     lastBriefDay = std::to_string(day);
   }
-  send(0, false, freeLink, true);
+  send(0, false, freeLink, true, true);
 }
 
 void request(long seq) { wantBrief = seq < 0 ? 0 : seq; }
@@ -738,9 +745,11 @@ std::string statusFields() {
       long long next = cal::nextDay(today);
       wake = wakeAt(prof, next, t);
       s += "\"next\":\"tomorrow " + hhmm(wake) + "\"";
+      today = next;
     } else {
       s += "\"next\":\"" + std::string(now >= wake ? "now " : "today ") + hhmm(wake) + "\"";
     }
+    if (calState == "ok") s += std::string(",\"alarm\":") + (travel::needsAlarm(prof, today, events, t.leadMin) ? "true" : "false");
   } else {
     s += "\"next\":\"(waiting for the time)\"";
   }

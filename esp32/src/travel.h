@@ -69,6 +69,11 @@ Plan plan(const Profile& p, const cal::Event& e);
 long long wakeTime(const Profile& p, long long day, const std::vector<cal::Event>& events, int defaultMin,
                    int leadMin, int earliestMin, const cal::Event** why = nullptr);
 
+// Does `day` need the wake-up alarm? Yes for a "Wake up" event, or a timed event you'd have to be up
+// for by `byMin` minutes after midnight (12:00: a class at 13:00 still rings; an evening one doesn't).
+// An empty day, or only all-day entries, doesn't. With the profile off, "up for" = start - leadMin.
+bool needsAlarm(const Profile& p, long long day, const std::vector<cal::Event>& events, int leadMin, int byMin = 12 * 60);
+
 // The trips of `day`'s timed events, in order (for the briefing, the evening note and reminders).
 std::vector<std::pair<cal::Event, Plan>> trips(const Profile& p, long long day, const std::vector<cal::Event>& events);
 

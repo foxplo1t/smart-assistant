@@ -566,6 +566,7 @@ def cmd_status(board):
     if isinstance(ev.get("briefing"), dict):
         b = ev["briefing"]
         out("Briefing  " + ("off (BRIEFING_TIME=off)" if b.get("off") else f"next {b.get('next')}")
+            + (" (no alarm: the day doesn't need you up)" if b.get("alarm") is False else "")
             + (f"   last sent {b['last'][6:]}/{b['last'][4:6]}" if b.get("last") else ""))
     if isinstance(ev.get("ota"), dict):
         o = ev["ota"]
@@ -919,7 +920,7 @@ def cmd_travel(board, args):
     st = board.request("STATUS", {"status"})
     b = (st or {}).get("briefing") or {}
     if b.get("next"):
-        out(f"Next wake-up: {b['next']}")
+        out(f"Next wake-up: {b['next']}" + (" (no alarm: nothing needs you up before 12:00)" if b.get("alarm") is False else ""))
 
 
 def cmd_brief(board):

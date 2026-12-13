@@ -2154,6 +2154,31 @@ static void testTravel() {
   CHECK(travel::wakeTime(p, W(2026, 12, 19), evs, 8 * 60, 60, 6 * 60 + 30, &why) == W(2026, 12, 19, 6, 10));
   CHECK(why && why->title == "UniHack CTF");
   CHECK(travel::trips(p, W(2026, 12, 19), evs).size() == 1);
+  // The alarm only on a day that needs you up.
+  CHECK(travel::needsAlarm(p, W(2026, 12, 19), evs, 60));  // the CTF
+  CHECK(!travel::needsAlarm(p, W(2026, 12, 20), evs, 60));  // nothing on
+  {
+    cal::Event allDay, evening, noon, wakeUp;
+    allDay.title = "Deadline";
+    allDay.allDay = true;
+    allDay.start = W(2026, 12, 21);
+    evening.title = "Dinner";
+    evening.start = W(2026, 12, 21, 19);
+    std::vector<cal::Event> d = {allDay, evening};
+    CHECK(!travel::needsAlarm(p, W(2026, 12, 21), d, 60));  // all-day + evening only
+    noon.title = "Lecture";
+    noon.location = "ΔΙΠΑΕ Σερρών";
+    noon.start = W(2026, 12, 21, 13);
+    d.push_back(noon);
+    CHECK(travel::needsAlarm(p, W(2026, 12, 21), d, 60));  // up by 11:50 for a 13:00 class
+    wakeUp.title = "Wake up";
+    wakeUp.start = W(2026, 12, 22, 9);
+    std::vector<cal::Event> w = {wakeUp};
+    CHECK(travel::needsAlarm(p, W(2026, 12, 22), w, 60));  // asked for
+    travel::Profile off;
+    std::vector<cal::Event> e = {evening};
+    CHECK(!travel::needsAlarm(off, W(2026, 12, 21), e, 60));
+  }
 
   // A weekday in the city centre at 12:00: the 09:30 bus (12:00 - 10 - 90 - 30 = 10:10).
   cal::Event city;

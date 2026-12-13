@@ -270,6 +270,17 @@ long long wakeTime(const Profile& p, long long day, const std::vector<cal::Event
   return wake;
 }
 
+bool needsAlarm(const Profile& p, long long day, const std::vector<cal::Event>& events, int leadMin, int byMin) {
+  long long end = cal::nextDay(day), by = day + byMin * 60LL;
+  for (const auto& e : events) {
+    if (e.allDay || e.start < day || e.start >= end) continue;
+    if (cal::isWakeEvent(e)) return true;
+    long long up = p.on ? plan(p, e).wake : e.start - leadMin * 60LL;
+    if (up <= by) return true;
+  }
+  return false;
+}
+
 std::vector<std::pair<cal::Event, Plan>> trips(const Profile& p, long long day, const std::vector<cal::Event>& events) {
   std::vector<std::pair<cal::Event, Plan>> out;
   if (!p.on) return out;

@@ -34,7 +34,7 @@ The PC is optional. When it is on, a second component phones the user when a Cla
 **Voice**
 - Detects whether the owner is home by finding their phone on the Wi-Fi.
 - When they are home, between 10:00 and 22:10, the Echo reads urgent emails, new calendar proposals and reminders before events, in Greek or English with neural voices. The wake-up alarm and the "time to go" reminder before a trip play at any hour; nothing plays when they are away.
-- Wake-up sequence: a 30-second alarm, the spoken briefing, then a music playlist on shuffle.
+- Wake-up sequence: a 30-second alarm, the spoken briefing, then a music playlist on shuffle. Only on days that need it: something timed that needs the owner up before 12:00, or a "Wake up" event. An empty day (or only all-day entries and afternoon plans) gets the briefing quietly on Discord, with no alarm and no ping. If the calendar can't be read, the alarm rings anyway.
 
 **Home security**
 - Wi-Fi watch: alerts on Discord when a device it doesn't know joins the home Wi-Fi, with its name and whether it looks like a Samsung Galaxy. One press marks a device as known or watches it; a watched device alerts every time it arrives, and the PC phones the owner if it is on, and it alerts again when it leaves. Nothing is said on the Echo.
