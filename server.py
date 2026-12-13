@@ -564,6 +564,24 @@ def free_answer(job):
     return job["stage"] == "answer" and job["kind"] in ("question", "test")
 
 
+LOCAL_SURE = -0.3  # a PC reading scoring at least this replaces the phone's English in a free answer
+REPLY_DIR = config.BASE / "logs" / "replies"  # gitignored; only on this PC
+REPLY_KEEP = 40
+
+
+def keep_reply_audio(job, data):
+    """The last replies' audio (8 kHz mu-law), to check what was misheard. Never sent anywhere."""
+    if os.getenv("CALLME_DRY_RUN"):
+        return
+    try:
+        REPLY_DIR.mkdir(parents=True, exist_ok=True)
+        (REPLY_DIR / f"{datetime.now():%Y%m%d-%H%M%S}-{job['id']}-{job['stage']}.ulaw").write_bytes(data)
+        for old in sorted(REPLY_DIR.glob("*.ulaw"))[:-REPLY_KEEP]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 async def hear_locally(job):
     """Your reply to the current question, recognised on this PC from the streamed call audio."""
     call = job.get("call") or {}
@@ -572,6 +590,7 @@ async def hear_locally(job):
         return None
     await asyncio.sleep(0.3)  # the last frames of the reply may still be on their way
     data = b"".join(chunk for t, chunk in list(audio) if t >= since - 0.5)
+    keep_reply_audio(job, data)
     try:
         return await asyncio.wait_for(asyncio.to_thread(local_stt.transcribe, data, LOCAL_HINT, LOCAL_WAIT_S),
                                       timeout=LOCAL_WAIT_S + 1)
@@ -906,13 +925,25 @@ async def gather(request: Request, jid: str):
     free = free_answer(job)
     if free or not heard or unclear or not understood(job, heard):
         local = await hear_locally(job)
-        # Use the PC's version if the phone heard nothing usable, or it fits where the phone's didn't.
-        # ...except a word or two the phone was fairly sure of: Whisper on 8 kHz audio guesses short
-        # replies worst (the phone's "Yes" at 0.60 became "If." on a live call, 2026-12-13).
+        # The phone's recognition (Deepgram) is the better one for English but can't do Greek: it
+        # makes English words of it ("Social.", "Pasta no minutes"). So the PC's version is used when
+        # the phone heard nothing usable, when the PC heard Greek and the phone's doesn't fit, when
+        # the PC's fits the question where the phone's doesn't, or for an answer in your own words
+        # when the PC is sure of it (it fixed "The play no." to "Deploy tomorrow morning", but made
+        # "That's a yes." into "That's the year ago."). Not over a word or two the phone was fairly
+        # sure of: Whisper guesses short replies worst ("Yes" at 0.60 became "If.").
         short_sure = bool(heard) and confidence >= 0.5 and len(heard.split()) <= 2 \
-            and local is not None and len(local["text"].split()) <= 2
-        if local and not short_sure and (free or not heard or unclear or understood(job, local["text"])):
-            log.info(f"Job {jid} heard on the PC: {local['text']!r} ({local['language']}, {local['seconds']}s)"
+            and local is not None and len(local["text"].split()) <= 2 and local["language"] != "el"
+        fits = understood(job, heard) and not free
+        use = local and not short_sure and (
+            not heard or unclear or (local["language"] == "el" and not fits)
+            or (free and local["score"] >= LOCAL_SURE) or (not free and understood(job, local["text"])))
+        if local and not use:
+            log.info(f"Job {jid} the PC heard {local['text']!r} ({local['language']}, score {local['score']}); "
+                     "kept the phone's")
+        if use:
+            log.info(f"Job {jid} heard on the PC: {local['text']!r} ({local['language']}, score {local['score']}, "
+                     f"{local['seconds']}s)"
                      f" instead of {heard!r}")
             heard, unclear = local["text"], False
             if config.VOICEMAIL_DETECT and not call.get("replied") and voicemail.is_voicemail_text(heard):
