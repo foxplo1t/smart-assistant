@@ -87,10 +87,13 @@ def main():
     check("silence finds no speech", local_stt.speech_only(np.zeros(16000 * 3, np.float32)) is None)
 
     # Greek: "ναι"/"όχι" heard as English letters still count; a doubled word with a full stop is one.
-    for yes in ("Ne.", "Nai", "Ναί."):
+    for yes in ("Ne.", "Nai", "Ναί.", "Με.", "Me."):
         check(f"yes in Greek: {yes}", speech.is_yes(yes))
     for no in ("Ohi.", "Oxi", "Όχι."):
         check(f"no in Greek: {no}", speech.is_reject(no) and speech.permission_choice(no, False) == "deny")
+    for no in ("Aussie.", "Όχη."):
+        check(f"no misheard: {no}", speech.is_reject(no))
+    check("a misheard ναι doesn't allow a permission", speech.permission_choice("Με.", False) is None)
     check("doubled word with a stop", speech.clean_answer("Details. Details.") == "Details.")
     # Both decodes: a known call word wins, then the score; the language is the alphabet used.
     check("known word beats a better score",

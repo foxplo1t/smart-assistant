@@ -287,11 +287,13 @@ _ORDINALS = {"one": 1, "first": 1, "1": 1, "two": 2, "second": 2, "2": 2,
 
 # Greek replies (the PC's own recognition understands Greek). norm() drops accents, so the words
 # here are written without them.
-# How "ναι" and "όχι" come out when heard as English (Deepgram, or Whisper on a short reply).
-YES |= {"nai", "ne", "nai nai", "ne ne"}
+# How "ναι" and "όχι" come out when heard wrong (Deepgram, or Whisper on a short reply). On its own
+# after "Is that right?" none of these means anything else: a live "Ναι" came out "Με." (2026-12-13).
+# Only for confirming an answer; a permission still needs a clear word.
+YES |= {"nai", "ne", "nai nai", "ne ne", "me", "με", "νε", "νη", "μαι", "με με", "νε νε"}
 PERM_YES |= {"nai", "ne"}
 PERM_NO |= {"ohi", "oxi", "ochi", "ohi ohi", "oxi oxi"}
-REJECT |= {"ohi", "oxi", "ochi", "ohi ohi", "oxi oxi"}
+REJECT |= {"ohi", "oxi", "ochi", "ohi ohi", "oxi oxi", "aussie", "ossie", "οχη", "ωχι", "οχοι"}
 YES |= {"ναι", "ναι ναι", "σωστα", "ναι σωστα", "ενταξει", "μαλιστα", "οκ", "στειλ το", "στειλτο",
         "ναι στειλ το", "προχωρα", "ναι προχωρα", "ακριβως", "βεβαιως", "ναι παρακαλω"}
 PERM_YES |= {"ναι", "ναι ναι", "προχωρα", "ναι προχωρα", "εγκρινω", "ναι εγκρινω", "ενταξει", "κανε το",
