@@ -1494,6 +1494,22 @@ static void testSchool() {
   CHECK(parsed(s1, a, b).empty() && s1.find("RECURRENCE-ID") == std::string::npos);
   std::string s2;
   CHECK(school::restoreIcs(s1, "lab@mail-board", so, s2, why) && parsed(s2, a, b).size() == 1);
+  // a moved class in a resource kept in UTC gets Greek time and the zone it needs
+  std::string utc = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:lab@mail-board\r\n"
+                    "DTSTART:20270107T080000Z\r\nDTEND:20270107T100000Z\r\nSUMMARY:Lab E4\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+  school::Change mv = c2;
+  mv.op = "move";
+  mv.start = W(2027, 1, 8, 12);
+  mv.end = W(2027, 1, 8, 14);
+  std::string m1, mo;
+  CHECK(school::editIcs(utc, mv, "10@1", "x", U(2026, 12, 7), m1, mo, why));
+  auto mp = parsed(m1, a, b);
+  CHECK(mp.size() == 1 && mp[0].start == W(2027, 1, 8, 12));
+  CHECK(m1.find("DTSTART;TZID=Europe/Athens:20270108T120000") != std::string::npos &&
+        m1.find("BEGIN:VTIMEZONE") < m1.find("BEGIN:VEVENT"));
+  std::string m2, mo2;
+  CHECK(school::editIcs(m1, mv, "11@1", "", U(2026, 12, 7), m2, mo2, why));
+  CHECK(m2.find("BEGIN:VTIMEZONE") == m2.rfind("BEGIN:VTIMEZONE"));  // not added twice
   c2.target.uid = "gone@x";
   CHECK(!school::editIcs(single, c2, "10@1", "", U(2026, 12, 7), s1, so, why) && why.find("no longer") != std::string::npos);
 
@@ -1507,7 +1523,17 @@ static void testSchool() {
   std::string n1 = school::newEventIcs(add, "mail-board-3-ab@mail-board", "3@1", "note", U(2026, 12, 7));
   auto ne = parsed(n1, a, W(2027, 2, 1));
   CHECK(ne.size() == 1 && ne[0].title == "Exam, Networks" && ne[0].start == W(2027, 1, 20, 9) && ne[0].location == "Amfi");
-  CHECK(n1.find("DTSTART:20270120T070000Z") != std::string::npos && n1.find("X-MAIL-BOARD:3@1") != std::string::npos);
+  CHECK(n1.find("DTSTART;TZID=Europe/Athens:20270120T090000") != std::string::npos && n1.find("X-MAIL-BOARD:3@1") != std::string::npos);
+  CHECK(n1.find("TZID:Europe/Athens") != std::string::npos && n1.find("Z\r\nDTEND") == std::string::npos);
+  // summer time: 9:00 in July is still written as 09:00 Greek time, and read back as 06:00 UTC
+  add.start = U(2027, 7, 1, 6);
+  add.end = U(2027, 7, 1, 7);
+  std::string n3 = school::newEventIcs(add, "u3", "m", "", U(2026, 12, 7));
+  auto ns = parsed(n3, W(2027, 6, 1), W(2027, 8, 1));
+  CHECK(n3.find("DTSTART;TZID=Europe/Athens:20270701T090000") != std::string::npos && ns.size() == 1 &&
+        ns[0].start == U(2027, 7, 1, 6));
+  add.start = W(2027, 1, 20, 9);
+  add.end = W(2027, 1, 20, 11);
   add.allDay = true;
   add.start = W(2027, 1, 15);
   add.end = W(2027, 1, 16);

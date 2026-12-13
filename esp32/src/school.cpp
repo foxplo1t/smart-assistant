@@ -587,23 +587,25 @@ std::string noteText(const std::string& subject, const std::string& why, bool po
   return s;
 }
 
-static void timeLines(std::vector<std::string>& v, long long start, long long end, bool allDay) {
-  if (allDay) {
-    v.push_back("DTSTART;VALUE=DATE:" + cal::dateStamp(start));
-    v.push_back("DTEND;VALUE=DATE:" + cal::dateStamp(end));
-  } else {
-    v.push_back("DTSTART:" + cal::utcStamp(start));
-    v.push_back("DTEND:" + cal::utcStamp(end));
-  }
-}
-
-// The board's own zone (Greece), for weekly series: their wall-clock time stays put across summer time.
+// The board's own zone (Greece). Every timed event the board writes uses it, so the Calendar app shows Greek
+// time (not UTC) when the event is opened, and a weekly series keeps its wall-clock time across summer time.
 static const char* const ATHENS[] = {"BEGIN:VTIMEZONE", "TZID:Europe/Athens", "BEGIN:STANDARD",
                                      "DTSTART:19701025T040000", "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU",
                                      "TZOFFSETFROM:+0300", "TZOFFSETTO:+0200", "TZNAME:EET", "END:STANDARD",
                                      "BEGIN:DAYLIGHT", "DTSTART:19700329T030000", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU",
                                      "TZOFFSETFROM:+0200", "TZOFFSETTO:+0300", "TZNAME:EEST", "END:DAYLIGHT",
                                      "END:VTIMEZONE"};
+
+static void timeLines(std::vector<std::string>& v, long long start, long long end, bool allDay) {
+  if (allDay) {
+    v.push_back("DTSTART;VALUE=DATE:" + cal::dateStamp(start));
+    v.push_back("DTEND;VALUE=DATE:" + cal::dateStamp(end));
+  } else {
+    v.push_back("DTSTART;TZID=Europe/Athens:" + cal::localStamp(start));
+    v.push_back("DTEND;TZID=Europe/Athens:" + cal::localStamp(end));
+  }
+}
+
 
 static long long untilTime(const std::string& until) {
   long long t = 0;
@@ -630,7 +632,7 @@ std::string newEventIcs(const Change& c, const std::string& uid, const std::stri
   std::string title = c.op == "weekly" ? c.target.title : c.title;
   std::string room = c.op == "weekly" && c.room.empty() ? c.target.location : c.room;
   std::vector<std::string> v = {"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//mail-board//school//EL", "CALSCALE:GREGORIAN"};
-  if (series) v.insert(v.end(), std::begin(ATHENS), std::end(ATHENS));
+  if (series || !c.allDay) v.insert(v.end(), std::begin(ATHENS), std::end(ATHENS));
   v.push_back("BEGIN:VEVENT");
   v.push_back("UID:" + uid);
   v.push_back("DTSTAMP:" + cal::utcStamp(now));
@@ -736,6 +738,16 @@ static std::string assemble(const Parts& p) {
   return join(v);
 }
 
+// Adds the Europe/Athens VTIMEZONE to the resource unless it already defines that zone.
+static void withAthens(Parts& p) {
+  for (const auto& l : p.outer)
+    if (upper(l) == "TZID:EUROPE/ATHENS") return;
+  size_t at = p.outer.size();
+  for (size_t i = 0; i < p.outer.size(); i++)
+    if (upper(p.outer[i]) == "END:VCALENDAR") at = i;
+  p.outer.insert(p.outer.begin() + at, std::begin(ATHENS), std::end(ATHENS));
+}
+
 static bool timeOf(const Block& b, const char* name, long long& t) {
   bool isDate;
   std::string l = prop(b, name);
@@ -824,6 +836,7 @@ bool editIcs(const std::string& ics, const Change& c, const std::string& mark, c
   add.push_back("X-MAIL-BOARD:" + mark);
   nb.insert(nb.begin() + 1, add.begin(), add.end());
   p.blocks.push_back(nb);
+  if (!(c.op == "cancel" ? c.target.allDay : c.allDay)) withAthens(p);
   out = assemble(p);
   return true;
 }
