@@ -1000,6 +1000,9 @@ def handle_answer(job, heard):
         if speech.is_reject(heard):
             job["stage"] = "answer"
             return ask(job, P.AGAIN)
+        fixed = speech.correction(heard)  # "No, I said yes." -> the answer is "yes."
+        if fixed:
+            heard = fixed[0].upper() + fixed[1:]
     stop = readback_limit(job)
     if stop:
         return stop

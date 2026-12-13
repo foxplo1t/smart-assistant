@@ -294,6 +294,16 @@ def is_reject(s):
     return norm(s) in REJECT
 
 
+_CORRECTION = re.compile(r"^\W*(no|nope|wrong|οχι|όχι|λαθος|λάθος)\b[\W]*(i said|i meant|i say|it's|it is|it was|"
+                         r"είπα|ειπα|εννοώ|εννοω|λέω|λεω|είναι|ειναι)?\W*(?P<rest>\w.*)$", re.IGNORECASE)
+
+
+def correction(s):
+    """'No, I said yes.' after a read-back: the corrected answer ('yes.'), or None."""
+    m = _CORRECTION.match(s or "")
+    return m.group("rest").strip() if m else None
+
+
 def details_text(text, limit=1400):
     t = speakable(text or "")
     if len(t) > limit:

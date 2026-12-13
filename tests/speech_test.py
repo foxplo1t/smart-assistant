@@ -95,6 +95,12 @@ def main():
         check(f"no misheard: {no}", speech.is_reject(no))
     check("a misheard ναι doesn't allow a permission", speech.permission_choice("Με.", False) is None)
     check("doubled word with a stop", speech.clean_answer("Details. Details.") == "Details.")
+    # A correction after a read-back.
+    check("correction: No, I said yes", speech.correction("No, I said yes.") == "yes.")
+    check("correction: No.. Yes", speech.correction("No.. Yes.") == "Yes.")
+    check("correction: Όχι, είπα ναι", speech.correction("Όχι, είπα ναι.") == "ναι.")
+    check("correction: plain no isn't one", speech.correction("No.") is None)
+    check("correction: 'Nobody' isn't one", speech.correction("Nobody knows.") is None)
     # Greek clauses get the Greek voice.
     check("voice parts: Greek answer read back",
           speech.voice_parts("I have: Ανέβασέ το στο GitHub. Shall I send it?")
