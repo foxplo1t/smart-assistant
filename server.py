@@ -892,7 +892,11 @@ async def gather(request: Request, jid: str):
     if free or not heard or unclear or not understood(job, heard):
         local = await hear_locally(job)
         # Use the PC's version if the phone heard nothing usable, or it fits where the phone's didn't.
-        if local and (free or not heard or unclear or understood(job, local["text"])):
+        # ...except a word or two the phone was fairly sure of: Whisper on 8 kHz audio guesses short
+        # replies worst (the phone's "Yes" at 0.60 became "If." on a live call, 2026-12-13).
+        short_sure = bool(heard) and confidence >= 0.5 and len(heard.split()) <= 2 \
+            and local is not None and len(local["text"].split()) <= 2
+        if local and not short_sure and (free or not heard or unclear or understood(job, local["text"])):
             log.info(f"Job {jid} heard on the PC: {local['text']!r} ({local['language']}, {local['seconds']}s)"
                      f" instead of {heard!r}")
             heard, unclear = local["text"], False
