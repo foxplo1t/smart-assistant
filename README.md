@@ -41,7 +41,7 @@ The PC is optional. When it is on, a second component phones the user when a Cla
 
 **Phone calls** (on the PC, through a Greek Telnyx number)
 - When a Claude Code session is waiting for the owner and they have been away from the PC for 10 minutes, it phones them, reads the question in a British voice tuned for phone audio, and passes the spoken answer back to the session after a read-back and a "yes". Permission prompts and multiple-choice questions work the same way.
-- Understands replies in English and Greek: the provider's recognition (Deepgram) plus a local Whisper model on the PC that re-checks longer answers and drops made-up repeated words.
+- Understands replies in English and Greek: the provider's recognition (Deepgram) plus a local Whisper model on the PC that reads each unclear reply in both languages, keeps the better reading and drops made-up repeated words.
 - Phones about home alerts from the board too; if the call server isn't running, a small watcher started at logon opens it when the board has something to say.
 - An unanswered call, or one where no reply was heard after two tries, is posted on Discord with what was waiting and in which project, and is tried once more ten minutes later. Optional voicemail detection on the PC (the beep or the network's greeting) hangs up on voicemail at once.
 

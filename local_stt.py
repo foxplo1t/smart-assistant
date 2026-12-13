@@ -3,8 +3,8 @@
 The phone provider's own recognition (Deepgram) answers first, as always. When it hears
 nothing, gives up ("Foreign speech." at low confidence) or hears something that isn't a valid
 answer, the server re-reads the same seconds of call audio here (server.py streams your side of
-the call to the PC). Whisper is a much bigger model, understands Greek as well as English, and is
-told which answers to expect.
+the call to the PC). Whisper is a much bigger model and understands Greek as well as English; each
+reply is read in both languages and the better reading kept.
 
 Runs on the CPU (int8). The model (~1.6 GB, in the Hugging Face cache) is loaded when a call is
 placed and unloaded after LOCAL_STT_IDLE_MINUTES without calls, so it only takes memory around
@@ -28,7 +28,12 @@ LANGUAGES = ("en", "el")  # what you speak; anything else Whisper guesses is ret
 # Room for the words, per second of speech. Greek takes about 2x the tokens of English (a live Greek
 # reply was cut off mid-word at 7/s: "... αύριο το π"); a made-up loop is still cut by cut_loop.
 TOKENS_PER_S = {"en": 7, "el": 20}
-RETRY_BELOW = -0.6  # a first decode scoring under this is tried in the other language too
+# Both languages are always decoded and the better score kept: Whisper's language guess on 8 kHz
+# phone audio called short Greek replies English ("Ney", "Ohi", "Astono mimiet"). The Greek decode
+# starts from a short Greek context; the English one from none. The question asked was given as
+# context before, but Whisper then copied it ("will it be like a change?" for "Άστο όπως είναι").
+GREEK_CONTEXT = "Ναι. Όχι."
+BEAM = 5
 RATE = 16000
 
 _lock = threading.Lock()
@@ -183,7 +188,8 @@ def cut_tail_loop(words):
 
 def _recognize(m, speech, hints):
     """One encoder pass over just the speech (not Whisper's usual padded 30 s: about 10x faster
-    on this CPU), language from that same pass, then a short decode."""
+    on this CPU), then a short decode in each language; the better score wins. `hints` is no
+    longer used (see GREEK_CONTEXT)."""
     import ctranslate2
     tok = m.hf_tokenizer
     audio = np.concatenate([np.zeros(RATE // 5, np.float32), speech, np.zeros(int(RATE * TAIL_S), np.float32)])
@@ -193,32 +199,46 @@ def _recognize(m, speech, hints):
     feats = np.pad(feats, ((0, 0), (0, frames - feats.shape[1])), mode="edge")
     enc = m.model.encode(ctranslate2.StorageView.from_array(np.ascontiguousarray(feats[None], dtype=np.float32)),
                          to_cpu=False)
-    probs = dict(m.model.detect_language(enc)[0])
-    langs = sorted(LANGUAGES, key=lambda code: -probs.get(f"<|{code}|>", 0.0))
     ids = tok.token_to_id
     eot = ids("<|endoftext|>")
 
     def decode(lang):
         prompt = []
-        if hints:  # words said just before; a short natural phrase (a list makes Whisper answer in lists)
-            prompt = [ids("<|startofprev|>")] + tok.encode(" " + hints, add_special_tokens=False).ids[-60:]
+        if lang == "el":
+            prompt = [ids("<|startofprev|>")] + tok.encode(" " + GREEK_CONTEXT, add_special_tokens=False).ids
         prompt += [ids("<|startoftranscript|>"), ids(f"<|{lang}|>"), ids("<|transcribe|>"), ids("<|notimestamps|>")]
         per_s = TOKENS_PER_S.get(lang, 7)
-        res = m.model.generate(enc, [prompt], beam_size=2, max_length=len(prompt) + int(12 + len(speech) / RATE * per_s),
+        res = m.model.generate(enc, [prompt], beam_size=BEAM, max_length=len(prompt) + int(12 + len(speech) / RATE * per_s),
                                return_scores=True, return_no_speech_prob=True)[0]
         seq = res.sequences_ids[0] if res.sequences_ids else []
         seq = first_period([i for i in seq if i < eot])
-        text = "".join(cut_tail_loop(cut_loop([tok.decode([i]) for i in seq]))).strip().rstrip(",")
+        # Loops are found on the pieces, but the kept tokens are decoded together: a Greek letter can be
+        # split over two tokens, and decoding them one by one made "Ά" and "ώ" into "\ufffd\ufffd".
+        keep = len(cut_tail_loop(cut_loop([tok.decode([i]) for i in seq])))
+        text = tok.decode(seq[:keep]).replace("\ufffd", "").strip().rstrip(",")
         return text, lang, res.scores[0], res.no_speech_prob
 
-    best = decode(langs[0])
-    # Greek heard as English comes out as made-up Latin words with a poor score ("Geno hawaarege."):
-    # a weak first try is decoded again in the other language and the better score kept.
-    if best[2] < RETRY_BELOW and len(langs) > 1:
-        other = decode(langs[1])
-        if other[2] > best[2]:
-            best = other
-    return best
+    return pick([decode(lang) for lang in LANGUAGES])
+
+
+GREEK = re.compile(r"[\u0370-\u03ff\u1f00-\u1fff]")
+
+
+def known_reply(text):
+    """A word the call itself understands (yes, no, repeat, skip ...), in either language."""
+    import speech
+    n = speech.norm(text)
+    return bool(n) and (speech.command(text) is not None or n in speech.YES or n in speech.REJECT
+                        or n in speech.PERM_YES or n in speech.PERM_NO)
+
+
+def pick(results):
+    """The better of the decodes (text, lang, score, no_speech). A known call word beats made-up
+    words ("No." over "Now.", "skip" over "Σκετ"), then the better score. The language reported is
+    the alphabet the text is in: the Greek decode often writes English words as they are."""
+    best = max(results, key=lambda r: (known_reply(r[0]), r[2]))
+    text = re.sub(r"([.!?])\s+\w$", r"\1", best[0])  # a stray letter after the end ("... είναι. Ά")
+    return (text, "el" if GREEK.search(text) else "en") + tuple(best[2:])
 
 
 def transcribe(ulaw: bytes, hints: str = "", wait_s: float = 20.0):

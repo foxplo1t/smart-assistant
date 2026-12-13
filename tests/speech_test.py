@@ -86,6 +86,23 @@ def main():
     check("a real reply isn't junk", not local_stt._JUNK.match("Thank you, send it."))
     check("silence finds no speech", local_stt.speech_only(np.zeros(16000 * 3, np.float32)) is None)
 
+    # Greek: "ναι"/"όχι" heard as English letters still count; a doubled word with a full stop is one.
+    for yes in ("Ne.", "Nai", "Ναί."):
+        check(f"yes in Greek: {yes}", speech.is_yes(yes))
+    for no in ("Ohi.", "Oxi", "Όχι."):
+        check(f"no in Greek: {no}", speech.is_reject(no) and speech.permission_choice(no, False) == "deny")
+    check("doubled word with a stop", speech.clean_answer("Details. Details.") == "Details.")
+    # Both decodes: a known call word wins, then the score; the language is the alphabet used.
+    check("known word beats a better score",
+          local_stt.pick([("Now.", "el", -0.2, 0.1), ("No.", "en", -0.4, 0.1)])[:2] == ("No.", "en"))
+    check("better score otherwise",
+          local_stt.pick([("Άφησε το έτσι.", "el", -0.1, 0.1), ("After said that's", "en", -0.5, 0.1)])[:2]
+          == ("Άφησε το έτσι.", "el"))
+    check("English written by the Greek decode is English",
+          local_stt.pick([("Put it on GitHub.", "el", -0.02, 0.1), ("Put it on GitHub.", "en", -0.05, 0.1)])[1] == "en")
+    check("stray letter after the end dropped",
+          local_stt.pick([("Άφησε το έτσι όπως είναι. Ά", "el", -0.01, 0.1)])[0] == "Άφησε το έτσι όπως είναι.")
+
     failed = [n for n, ok in results if not ok]
     print(f"\n{len(results) - len(failed)}/{len(results)} passed")
     sys.exit(1 if failed else 0)

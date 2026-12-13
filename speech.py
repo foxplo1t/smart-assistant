@@ -238,7 +238,7 @@ def clean_answer(s):
     s = re.sub(r"[\x00-\x1f\x7f]", " ", s or "").strip()
     s = re.sub(r"^[/!#&@]+\s*", "", s)
     # Speech recognition sometimes doubles a short answer ("Blue blue.") -> "Blue."
-    m = re.fullmatch(r"(\w+)[ ,]+\1([.!?]?)", s, flags=re.I)
+    m = re.fullmatch(r"(\w+)[.,!?]?[ ,]+\1([.!?]?)", s, flags=re.I)
     return (m.group(1) + (m.group(2) or ".")) if m else s
 
 
@@ -287,6 +287,11 @@ _ORDINALS = {"one": 1, "first": 1, "1": 1, "two": 2, "second": 2, "2": 2,
 
 # Greek replies (the PC's own recognition understands Greek). norm() drops accents, so the words
 # here are written without them.
+# How "ναι" and "όχι" come out when heard as English (Deepgram, or Whisper on a short reply).
+YES |= {"nai", "ne", "nai nai", "ne ne"}
+PERM_YES |= {"nai", "ne"}
+PERM_NO |= {"ohi", "oxi", "ochi", "ohi ohi", "oxi oxi"}
+REJECT |= {"ohi", "oxi", "ochi", "ohi ohi", "oxi oxi"}
 YES |= {"ναι", "ναι ναι", "σωστα", "ναι σωστα", "ενταξει", "μαλιστα", "οκ", "στειλ το", "στειλτο",
         "ναι στειλ το", "προχωρα", "ναι προχωρα", "ακριβως", "βεβαιως", "ναι παρακαλω"}
 PERM_YES |= {"ναι", "ναι ναι", "προχωρα", "ναι προχωρα", "εγκρινω", "ναι εγκρινω", "ενταξει", "κανε το",
