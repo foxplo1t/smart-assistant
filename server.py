@@ -403,6 +403,9 @@ async def run_call(batch):
     call.pop("audio", None)  # the call's audio only ever lives in memory, and only during the call
     left = [j for j in call["jobs"] if not j.get("final")]
     log.info(f"Call {sid} ended ({call['status']}); {len(left)} item(s) unanswered")
+    silent = [j for j in call["jobs"] if j.get("outcome") == "no clear speech"]
+    if silent:  # answered, but no reply in two tries: you, or a voicemail
+        asyncio.create_task(tell_missed(silent, "silent", None))
     if not left:
         return
     if left[0]["attempt"] == 1 and left[0]["kind"] != "test":
@@ -410,7 +413,7 @@ async def run_call(batch):
         if call.get("voicemail"):
             log.info(f"It was your voicemail; calling again in {config.RETRY_MINUTES:g} minutes")
             asyncio.create_task(retry_later(left))
-            asyncio.create_task(tell_missed(left, True, again))
+            asyncio.create_task(tell_missed(left, "voicemail", again))
         elif call["answered"]:  # you hung up early: try the rest again soon
             for j in left:
                 j["attempt"] = 2
@@ -418,9 +421,9 @@ async def run_call(batch):
         else:
             log.info(f"No answer; retrying in {config.RETRY_MINUTES:g} minutes")
             asyncio.create_task(retry_later(left))
-            asyncio.create_task(tell_missed(left, False, again))
+            asyncio.create_task(tell_missed(left, "no answer", again))
     else:
-        asyncio.create_task(tell_missed(left, bool(call.get("voicemail")), None))
+        asyncio.create_task(tell_missed(left, "voicemail" if call.get("voicemail") else "no answer", None))
         for j in left:
             finish(j, "gave up: no answer")
 
@@ -439,10 +442,15 @@ def short(text, limit):
     return cut[:end + 1] if end > limit // 2 else cut.rsplit(" ", 1)[0] + " …"
 
 
-def missed_card(items, voicemail_, again):
+MISSED_HOW = {"no answer": "you didn't answer", "voicemail": "your voicemail answered",
+              "silent": "I couldn't hear a reply (maybe your voicemail answered)"}
+
+
+def missed_card(items, why, again):
     """The Discord message for a call you didn't take: what it was about, and what happens next."""
-    how = "your voicemail answered" if voicemail_ else "you didn't answer"
+    how = MISSED_HOW[why]
     nxt = (f"I'll call once more at {again:%H:%M}." if again else
+           "I've stopped calling about this. It's still waiting for you in Claude." if why == "silent" else
            "That was the second try, so I've stopped calling about this. It's still waiting for you in Claude.")
     fields = [{"name": f"{MISSED_KINDS[j['kind']]} · {j.get('title') or j['folder']}",
                "value": short(j.get("details") or j.get("question"), 700)} for j in items[:5]]
@@ -455,7 +463,7 @@ def missed_card(items, voicemail_, again):
             "time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
-async def tell_missed(jobs_, voicemail_, again):
+async def tell_missed(jobs_, why, again):
     items = [j for j in jobs_ if j["kind"] in MISSED_KINDS]  # alerts have their own message; tests none
     if not items or not config.MISSED_CALL_DISCORD or (config.DRY_RUN and os.getenv("CALLME_ALERT_TEST") != "1"):
         return
@@ -464,7 +472,7 @@ async def tell_missed(jobs_, voicemail_, again):
         return
     url = config.env("RELAY_URL") or relay_link.DEFAULT_URL
     try:
-        status, j = await asyncio.to_thread(relay_link.post, url, "send", secret, missed_card(items, voicemail_, again), 20)
+        status, j = await asyncio.to_thread(relay_link.post, url, "send", secret, missed_card(items, why, again), 20)
         if status != 200:
             raise RuntimeError(f"HTTP {status} {j}")
         log.info("Missed call posted on Discord")
@@ -811,7 +819,7 @@ async def media_stream(ws: WebSocket, jid: str, key: str):
                     log.warning(f"Unexpected call audio format {enc}; the PC can't read it")
                     break
                 local_stt.warm()
-                if not call.get("vm_watch"):
+                if config.VOICEMAIL_DETECT and not call.get("vm_watch"):
                     call["vm_watch"] = asyncio.create_task(watch_for_voicemail(call))
             elif event == "media":
                 m = msg.get("media") or {}
@@ -876,7 +884,7 @@ async def gather(request: Request, jid: str):
         return silent_hangup()
     heard = providers.speech_result(p)
     log.info(f"Job {jid} heard: {heard!r} (confidence {p.get('Confidence')})")
-    if not call.get("replied") and voicemail.is_voicemail_text(heard):
+    if config.VOICEMAIL_DETECT and not call.get("replied") and voicemail.is_voicemail_text(heard):
         await voicemail_reached(call, f"the phone heard {heard!r}", hang_up=False)
         return silent_hangup()
 
@@ -900,7 +908,7 @@ async def gather(request: Request, jid: str):
             log.info(f"Job {jid} heard on the PC: {local['text']!r} ({local['language']}, {local['seconds']}s)"
                      f" instead of {heard!r}")
             heard, unclear = local["text"], False
-            if not call.get("replied") and voicemail.is_voicemail_text(heard):
+            if config.VOICEMAIL_DETECT and not call.get("replied") and voicemail.is_voicemail_text(heard):
                 await voicemail_reached(call, f"the PC heard {heard!r}", hang_up=False)
                 return silent_hangup()
     if heard and not unclear and understood(job, heard):
@@ -908,7 +916,7 @@ async def gather(request: Request, jid: str):
 
     if not heard or unclear:
         job["silences"] += 1
-        if job["silences"] >= 3:
+        if job["silences"] >= 2:  # two tries with no reply, then leave it (and post it on Discord)
             finish(job, "no clear speech")
             return next_or_hangup(job, P.GIVE_UP_UNCLEAR)
         lead = P.UNCLEAR if unclear else P.SILENCE

@@ -84,7 +84,7 @@ def main():
     (state / "local_token").write_text(T.LOCAL)
     pub = base64.b64encode(bytes(T.KEY.verify_key)).decode()
     env = dict(os.environ, CALLME_STATE_DIR=str(state), CALLME_LOG_FILE=str(state / "sim.log"), CALLME_DRY_RUN="1",
-               CALLME_OVERRIDE_PORT=str(T.PORT), CALLME_OVERRIDE_PROVIDER="telnyx",
+               CALLME_OVERRIDE_PORT=str(T.PORT), CALLME_OVERRIDE_PROVIDER="telnyx", CALLME_OVERRIDE_VOICEMAIL_DETECT="true",
                CALLME_OVERRIDE_TELNYX_PUBLIC_KEY=pub, CALLME_OVERRIDE_TELNYX_APP_ID="app123",
                CALLME_OVERRIDE_TELNYX_FROM_NUMBER="+302100000000", CALLME_OVERRIDE_TELNYX_API_KEY="KEYTEST_x",
                CALLME_OVERRIDE_IDLE_MINUTES_BEFORE_CALL="0.01", CALLME_OVERRIDE_CALL_ONLY_WHEN_AWAY_FROM_PC="false",

@@ -328,6 +328,23 @@ def scenario_voicemail():
     check("your answer on the second call gets through", "Blue" in str(r.get("res")), r)
 
 
+def scenario_silent_call():
+    print("\n-- answered, but no reply in two tries: on Discord too --")
+    t, r = in_background("/internal/stop", {"session_id": "S", "cwd": "C:/w/sigma", "last_assistant_message": "Ship it?"})
+    call = wait_call()
+    answer_call(call)
+    _, xml = say(call, call["jobs"][0], "")
+    check("first silence: asks again", "<Gather" in xml, xml)
+    _, xml = say(call, call["jobs"][0], "")
+    check("second silence: leaves it", "<Gather" not in xml and "<Hangup" in xml, xml)
+    end_call(call)
+    t.join(8)
+    time.sleep(0.5)
+    sent = [m for m in fake_relay["sent"] if m["id"] == f"missed-{call['jobs'][0]['id']}-2"]
+    check("a call with no reply heard is posted on Discord",
+          sent and "couldn't hear a reply" in sent[0]["lines"][0] and "stopped calling" in sent[0]["lines"][1], sent)
+
+
 def scenario_snooze():
     print("\n-- snooze by voice --")
     t, r = in_background("/internal/stop", {"session_id": "G", "cwd": "C:/w/g", "last_assistant_message": "Q?"})
@@ -424,7 +441,7 @@ def main():
     (state / "public_url").write_text(PUBLIC)
     (state / "local_token").write_text(LOCAL)
     env = dict(os.environ, CALLME_STATE_DIR=str(state), CALLME_LOG_FILE=str(state / "sim.log"),
-               CALLME_DRY_RUN="1", CALLME_OVERRIDE_PORT=str(PORT), CALLME_OVERRIDE_PROVIDER="twilio",
+               CALLME_DRY_RUN="1", CALLME_OVERRIDE_PORT=str(PORT), CALLME_OVERRIDE_PROVIDER="twilio", CALLME_OVERRIDE_VOICEMAIL_DETECT="true",
                CALLME_OVERRIDE_IDLE_MINUTES_BEFORE_CALL="0.01", CALLME_OVERRIDE_RETRY_MINUTES="0.01",
                CALLME_OVERRIDE_CALL_ONLY_WHEN_AWAY_FROM_PC="false", CALLME_OVERRIDE_SUMMARIZER="heuristic",
                CALLME_OVERRIDE_MAX_CALLS_PER_HOUR="50", CALLME_OVERRIDE_BATCH_SECONDS="5", CALLME_OVERRIDE_QUIET_HOURS="none",
@@ -449,6 +466,7 @@ def main():
         scenario_ask()
         scenario_no_answer_retry()
         scenario_voicemail()
+        scenario_silent_call()
         scenario_security()
         scenario_home_alert()
         scenario_snooze()  # last: leaves the sim server snoozed
