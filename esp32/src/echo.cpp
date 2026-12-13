@@ -324,10 +324,10 @@ static bool now_inHours() {
   return inHours(h, l.h * 60 + l.mi);
 }
 
-void say(const std::string& why, const std::vector<Part>& parts) {
+void say(const std::string& why, const std::vector<Part>& parts, bool anyHour) {
   if (!enabled() || parts.empty()) return;
   if (!home::atHome()) return skip(why + ": away");
-  if (!now_inHours()) return skip(why + ": outside your hours");
+  if (!anyHour && !now_inHours()) return skip(why + ": outside your hours");
   send(parts, false);
 }
 

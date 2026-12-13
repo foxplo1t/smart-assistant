@@ -68,8 +68,9 @@ std::string musicBody(const std::string& id, long long made);
 // Is the Echo set up (setting echo holds the hours)?
 bool enabled();
 // Say it if you're home and it's within your hours (any task; queued for the relay task).
-// why: a short label ("urgent email") shown in STATUS when it's skipped.
-void say(const std::string& why, const std::vector<Part>& parts);
+// why: a short label ("urgent email") shown in STATUS when it's skipped. anyHour: also outside
+// your hours, like the wake-up alarm (the "time to go" reminder before a trip).
+void say(const std::string& why, const std::vector<Part>& parts, bool anyHour = false);
 // Relay task: what say.php answered.
 // musicAfter: seconds until the wake-up music should start (0: none).
 void result(bool ok, const std::string& err, long musicAfter = 0);

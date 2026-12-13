@@ -547,7 +547,7 @@ bool nearWake() {
 
 // The evening before a trip or an early wake-up: a Discord note with the plan (from 21:00). And on
 // the day, 15 minutes before leaving home for a trip: a reminder on Discord and, if you're home,
-// on the Echo.
+// on the Echo, even outside its usual hours (like the wake-up alarm).
 static const int EVENING_MIN = 21 * 60;
 static const long long LEAVE_NOTICE_S = 15 * 60;
 
@@ -603,7 +603,8 @@ static void travelNotes(const travel::Profile& prof, const Times& t, long long n
     std::string by = pl.trip->by.empty() ? std::string("λεωφορείο") : pl.trip->by;
     echo::say("leave reminder", {{"el", echo::speakable("Σε λίγο πρέπει να φύγεις για " + pl.trip->name + ". Φύγε στις " +
                                                          hhmm(pl.leave) + ", το " + by + " φεύγει στις " +
-                                                         hhmm(pl.depart) + ".")}});
+                                                         hhmm(pl.depart) + ".")}},
+              true);  // like the alarm: also before the Echo's usual hours
   }
 }
 
