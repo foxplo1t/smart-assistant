@@ -85,6 +85,7 @@ def warm():
     global _loading, _last_used
     if not ENABLED:
         return
+    azure_stt.warm()
     with _lock:
         _last_used = time.time()
         if _model is not None or (_loading and _loading.is_alive()):

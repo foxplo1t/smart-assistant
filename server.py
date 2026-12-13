@@ -22,6 +22,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import numpy as np
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 from twilio.twiml.voice_response import VoiceResponse
@@ -582,12 +583,52 @@ def keep_reply_audio(job, data):
         pass
 
 
+# Early recognition: the PC starts reading your reply as soon as you stop talking (0.5 s of quiet in
+# the streamed audio), instead of after the phone's own end-of-reply wait (1 s) and its webhook. When
+# the webhook comes and you haven't spoken since, that reading is used: usually already done.
+EP_LEVEL = 0.03  # mean |sample| of a 20 ms frame that counts as voice (silence on the line ~0.005)
+EP_SPEECH_S = 0.3
+EP_QUIET_S = 0.5
+
+
+def endpoint(job, call, now, chunk):
+    since = call.get("listen_from")
+    if not since or not local_stt.ENABLED or not chunk:
+        return
+    ep = call.get("ep")
+    if not ep or ep["since"] != since:
+        ep = call["ep"] = {"since": since, "voice": 0.0, "quiet": 0.0, "last_voice": 0.0, "task": None, "upto": 0.0}
+    level = float(np.abs(local_stt.ULAW[np.frombuffer(chunk, dtype=np.uint8)]).mean())
+    dt = len(chunk) / 8000
+    if level >= EP_LEVEL:
+        ep["voice"] += dt
+        ep["quiet"] = 0.0
+        ep["last_voice"] = now
+        return
+    ep["quiet"] += dt
+    if ep["voice"] >= EP_SPEECH_S and ep["quiet"] >= EP_QUIET_S and ep["last_voice"] > ep["upto"]:
+        data = b"".join(c for t, c in list(call.get("audio") or []) if t >= since - 0.5)
+        ep["upto"] = now
+        ep["task"] = asyncio.get_running_loop().run_in_executor(
+            None, local_stt.transcribe, data, LOCAL_HINT, LOCAL_WAIT_S)
+
+
 async def hear_locally(job):
     """Your reply to the current question, recognised on this PC from the streamed call audio."""
     call = job.get("call") or {}
     since, audio = call.get("listen_from"), call.get("audio")
     if not since or not audio:
         return None
+    ep = call.get("ep") or {}
+    if ep.get("since") == since and ep.get("task") and ep["last_voice"] <= ep["upto"]:
+        try:  # read as soon as you stopped talking, and you haven't spoken since
+            got = await asyncio.wait_for(asyncio.shield(ep["task"]), timeout=LOCAL_WAIT_S + 1)
+            keep_reply_audio(job, b"".join(c for t, c in list(audio) if t >= since - 0.5))
+            if got:
+                got = dict(got, early=True)
+            return got
+        except Exception as e:  # noqa: BLE001 - fall back to reading it now
+            log.warning(f"Early recognition failed ({type(e).__name__}: {e}); reading the reply again")
     await asyncio.sleep(0.15)  # the last frames of the reply may still be on their way
     data = b"".join(chunk for t, chunk in list(audio) if t >= since - 0.5)
     keep_reply_audio(job, data)
@@ -851,8 +892,10 @@ async def media_stream(ws: WebSocket, jid: str, key: str):
                 m = msg.get("media") or {}
                 if str(m.get("track", "inbound")).startswith("inbound"):
                     now = time.time()
-                    audio.append((now, base64.b64decode(m.get("payload") or "")))
+                    chunk = base64.b64decode(m.get("payload") or "")
+                    audio.append((now, chunk))
                     frames += 1
+                    endpoint(job, call, now, chunk)
                     while audio and audio[0][0] < now - 90:
                         audio.popleft()
             elif event == "stop" or call.get("ended"):
@@ -944,6 +987,7 @@ async def gather(request: Request, jid: str):
                      "kept the phone's")
         if use:
             log.info(f"Job {jid} heard on the PC: {local['text']!r} ({local['language']}, {local.get('by')} {local['score']}, "
+                     f"{'read early, ' if local.get('early') else ''}"
                      f"{local['seconds']}s)"
                      f" instead of {heard!r}")
             heard, unclear = local["text"], False

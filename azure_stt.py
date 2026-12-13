@@ -10,10 +10,11 @@ turns Greek into confident-sounding English: "May Canto" for "Ναι, κάν' τ
 Uses the same Speech resource as the Greek voice (AZURE_SPEECH_KEY, AZURE_SPEECH_REGION). The
 audio of the reply goes to Azure; AZURE_STT=0 in .env keeps it on the PC (Whisper only).
 """
+import http.client
 import io
 import json
+import threading
 import urllib.parse
-import urllib.request
 import wave
 from concurrent.futures import ThreadPoolExecutor
 
@@ -30,7 +31,7 @@ MIN_CONFIDENCE = 0.2  # under this a reading is a guess ("Είναι πολύ σ
 SURE = 0.75  # confidence at which a reading in your own words replaces the phone's English
 TIMEOUT_S = 6.0
 
-_pool = ThreadPoolExecutor(4)
+_pool = ThreadPoolExecutor(2)  # one per language, so each keeps its own connection
 
 
 def wav16k(samples):
@@ -45,13 +46,53 @@ def wav16k(samples):
     return b.getvalue()
 
 
+# One kept-open HTTPS connection per worker thread: a new TLS handshake for every reply cost time.
+_conns = threading.local()
+
+
+def _conn(fresh=False):
+    c = getattr(_conns, "c", None)
+    if c is None or fresh:
+        if c is not None:
+            c.close()
+        c = _conns.c = http.client.HTTPSConnection(f"{REGION}.stt.speech.microsoft.com", timeout=TIMEOUT_S)
+    return c
+
+
+def _post(path, data):
+    for attempt in (0, 1):  # a kept-open connection the server has since closed: once more on a new one
+        c = _conn(fresh=attempt == 1)
+        try:
+            c.request("POST", path, body=data, headers={
+                "Ocp-Apim-Subscription-Key": KEY, "Content-Type": "audio/wav; codecs=audio/pcm; samplerate=16000"})
+            r = c.getresponse()
+            body = r.read()
+            if r.status != 200:
+                raise RuntimeError(f"HTTP {r.status}")
+            return json.loads(body)
+        except (http.client.HTTPException, OSError):
+            if attempt:
+                raise
+
+
+def _open():
+    try:
+        _conn().connect()
+    except OSError:
+        pass
+
+
+def warm():
+    """Open the connections before the first reply (called when a call starts)."""
+    if ENABLED:
+        for _ in range(len(LOCALES)):
+            _pool.submit(_open)
+
+
 def _one(data, lang):
-    url = (f"https://{REGION}.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1?"
-           + urllib.parse.urlencode({"language": LOCALES[lang], "format": "detailed", "profanity": "raw"}))
-    req = urllib.request.Request(url, data=data, method="POST", headers={
-        "Ocp-Apim-Subscription-Key": KEY, "Content-Type": "audio/wav; codecs=audio/pcm; samplerate=16000"})
-    with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
-        j = json.load(r)
+    path = ("/speech/recognition/conversation/cognitiveservices/v1?"
+            + urllib.parse.urlencode({"language": LOCALES[lang], "format": "detailed", "profanity": "raw"}))
+    j = _post(path, data)
     best = (j.get("NBest") or [{}])[0]
     return (best.get("Display") or "").strip(), lang, float(best.get("Confidence") or 0.0)
 

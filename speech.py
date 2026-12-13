@@ -134,7 +134,8 @@ def claude_question(text):
         "phone: direct, 1 or 2 short sentences, only what matters, ending with the exact question or "
         "choice he must answer. No greeting, no filler, no code, no commands, "
         "no file paths (say a file's name only), no URLs, no markdown, no lists. Keep the essential "
-        "choice or question the user must answer. Output only the spoken text.\n\n<message>\n"
+        "choice or question the user must answer. Always in English, even when the message has Greek in "
+        "it: translate the Greek (keep names as they are). Output only the spoken text.\n\n<message>\n"
         + text + "\n</message>"
     )
     env = config.clean_env({"CALLME_DISABLE": "1"})  # never trigger our own hooks
