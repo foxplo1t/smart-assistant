@@ -127,14 +127,29 @@ Flash wear is low: the largest regular writer is the AI meter (one small NVS wri
 
 ## Power
 
-**Estimate**: about 0.5 W at the wall, around the clock. The chip draws more while the radio transmits and during TLS handshakes, and less while it waits; the Wi-Fi stays connected with the default modem sleep. The figure includes the development board's USB-to-serial chip, power LED and voltage regulator, and the USB charger's loss. It has not been measured with a USB power meter.
+**Estimate (recalculated 13 December 2026)**: 0.4 to 0.5 W at the wall, around the clock. It has not been measured with a USB power meter; the parts below come from the ESP32-C6 datasheet and typical figures for the other parts.
+
+| Part | Draw | Why |
+|---|---|---|
+| ESP32-C6, CPU | about 25 mA at 3.3 V | The CPU runs at 160 MHz and is never put into light sleep (the Arduino core is built without power management), so it idles awake |
+| ESP32-C6, Wi-Fi | about 10 to 20 mA on average | Connected with the default modem sleep: the radio wakes for each beacon. It's busier than an idle device: the relay long-poll (a request every 20 s), Gmail IDLE renewed every 10 min, two more mailboxes checked every 5 min, the phone presence check every minute, the Wi-Fi watch sweep every 10 min, the calendar every 2 h, firmware checks every 6 h, and a TLS handshake for most of them |
+| Voltage regulator | none of its own | A linear regulator: the board draws the same current at 5 V as the chip at 3.3 V, so the chip's 35 to 45 mA cost 0.18 to 0.23 W at 5 V |
+| USB-to-serial chip (CH343) and power LED | about 10 to 15 mA at 5 V | Always on |
+| USB charger | 0.05 to 0.1 W | Its own loss, at roughly 75% efficiency on such a small load |
+| **Total** | **0.4 to 0.5 W** | |
 
 | | Per day | Per month | Per year |
 |---|---|---|---|
-| Energy | 12 Wh | 0.37 kWh | 4.4 kWh |
-| Cost at €0.18 per kWh | €0.002 | €0.07 | €0.80 |
+| Energy | 10 to 12 Wh | 0.30 to 0.37 kWh | 3.5 to 4.4 kWh |
+| Cost at €0.18 per kWh | €0.002 | €0.06 | €0.65 to €0.80 |
+
+Ways to lower it, none worth doing at this size: 80 MHz instead of 160 MHz would save about 0.03 W (€0.05 a year) but double every TLS handshake; light sleep between network events would need an ESP-IDF build with power management and would make the board slower to answer Discord buttons and the PC link; a longer relay poll would delay alerts.
 
 A desktop PC left on for the same work would use about 50 to 100 W, 100 to 200 times more.
+
+### The PC
+
+The PC only matters for the phone calls, which happen while Claude Code runs on it, so it is on anyway; nothing here keeps it on. Around a call the call-me server used to load Whisper (1.6 GB of memory and a few seconds of all cores) at every call. Since Azure Speech reads the replies, Whisper is loaded only if Azure can't be reached, and unloaded after 15 minutes without calls. The server and the Cloudflare tunnel otherwise idle at well under 1% of the CPU.
 
 ## Outside quotas
 

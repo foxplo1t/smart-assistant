@@ -103,9 +103,11 @@ Each of these is explained, with the alternatives considered, in [docs/design-de
 
 | | Measured or estimated | Details |
 |---|---|---|
-| Claude API | About $1.45 a month ($0.05 a day); capped at $0.50 a day in firmware | [docs/cost.md](docs/cost.md) |
-| Other services | $0: Azure Speech, Voice Monkey, Discord, Cloudflare, iCloud and Gmail on free plans; the relay on existing hosting | [docs/cost.md](docs/cost.md#other-services) |
-| Electricity | About 0.5 W, €0.80 a year (estimate) | [docs/resources.md](docs/resources.md#power) |
+| Claude API | About $1.55 a month ($0.05 a day); capped at $0.50 a day in firmware | [docs/cost.md](docs/cost.md) |
+| Phone calls (Telnyx) | About $2.50 a month: $1 for the number, about $0.05 a call (measured) | [docs/cost.md](docs/cost.md#phone-calls) |
+| Other services | About $0.25: Azure Speech recognition of call replies; Azure voice, Voice Monkey, Discord, Cloudflare, iCloud and Gmail on free plans; the relay on existing hosting | [docs/cost.md](docs/cost.md#other-services) |
+| Total | About $4.30 a month (estimate) | [docs/cost.md](docs/cost.md#summary) |
+| Electricity | 0.4 to 0.5 W, €0.65 to €0.80 a year (estimate) | [docs/resources.md](docs/resources.md#power) |
 | RAM | 512 KB; 171 to 173 KB free when idle, largest block 112 to 131 KB | [docs/resources.md](docs/resources.md#ram) |
 | Flash | Firmware 1.92 MB of a 6.25 MB slot (31%), two slots for safe updates, 3.4 MB of files | [docs/resources.md](docs/resources.md#flash-16-mb) |
 | Network | About 9 MB a day (estimate) | [docs/resources.md](docs/resources.md#network) |

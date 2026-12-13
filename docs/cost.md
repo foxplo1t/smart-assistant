@@ -2,20 +2,22 @@
 
 This document lists what the system costs to run: every paid or free service it uses, every call it makes to the Claude API with its measured size and price, and a monthly estimate. The board's memory, flash, power and network use are in [resources.md](resources.md).
 
-Prices were checked on 10 December 2026. Token counts were measured with the API's token-counting endpoint on the exact request bodies the firmware builds (`esp32/src/sorter.cpp`, `writer.cpp`, `school.cpp`), filled with Greek text of the given size.
+Prices were checked on 10 December 2026 and again on 13 December 2026, when the phone line went live; the phone figures are the real charges from the Telnyx account's detail records for the first 16 calls. Token counts were measured with the API's token-counting endpoint on the exact request bodies the firmware builds (`esp32/src/sorter.cpp`, `writer.cpp`, `school.cpp`), filled with Greek text of the given size.
 
 ## Summary
 
 | Item | Monthly cost | Notes |
 |---|---|---|
-| Claude API (board) | about $1.45 (estimate); at most $15.50 from the $0.50 daily cap, or the workspace's monthly limit if that is lower | Input tokens measured per call below; the monthly figure assumes the volumes in the estimate |
-| Electricity for the board | about €0.07 (€0.80 a year) | Estimated 0.5 W around the clock, see [resources.md](resources.md#power) |
-| Azure Speech (Greek voice) | $0 | Free tier: 500,000 characters a month; the board uses about 100,000 |
+| Claude API (board) | about $1.55 (estimate); at most $15.50 from the $0.50 daily cap, or the workspace's monthly limit if that is lower | Input tokens measured per call below; the monthly figure assumes the volumes in the estimate |
+| Telnyx (phone calls from the PC) | about $2.50: $1.00 for the Greek number and about $0.05 a call, 30 calls assumed | Measured on the first 16 calls; see [Phone calls](#phone-calls) |
+| Azure Speech, recognition of call replies | about $0.25, or $0 on the free tier | About 30 s of audio a call (each reply sent as Greek and as English); $1 an hour on the Standard tier, 5 hours a month free on F0 |
+| Azure Speech, Greek voice on the Echo | $0 on the free tier; about $1.50 on Standard | About 100,000 characters a month; F0 includes 500,000, Standard charges about $15 per million. Check the resource's pricing tier in the Azure portal |
+| Electricity for the board | about €0.06 (€0.70 a year) | Estimated 0.4 to 0.5 W around the clock, see [resources.md](resources.md#power) |
 | Voice Monkey (plays audio on the Echo) | $0 | Free plan: 200 requests a month; see the warning below |
 | Relay hosting | $0 extra | Runs on an existing shared-hosting plan |
 | Cloudflare Tunnel, Discord, Gmail IMAP, iCloud CalDAV, Open-Meteo | $0 | Free |
-| Telnyx phone number (PC call-me, not live yet) | $0 now; $1 a month once live | $1 setup, $1 a month, plus per-minute call charges |
-| **Total today** | **about $1.55 a month (estimate)** | |
+| Claude Code on the PC (summarizing a question for a call) | $0 extra | Runs `claude -p` with Haiku on the owner's Claude Code plan |
+| **Total** | **about $4.30 a month (estimate), $5.80 if the Speech resource is on Standard** | |
 
 ## Claude API
 
@@ -39,6 +41,7 @@ The firmware charges every call against its daily meter at these prices (`writer
 | Digest (09:00 and 18:00) | Sonnet 5.5 | 1,659 for 30 emails | about 250 / 1,000 | $0.006 / $0.013 |
 | Morning briefing (two versions: Discord and spoken Greek) | Sonnet 5.5 | 1,830 | about 700 / 1,600 | $0.011 / $0.020 |
 | Calendar check of a university email or post | Sonnet 5.5 | 4,016 / 9,236 (6 KB of text, 80 calendar events) | about 150 / 1,500 | $0.010 / $0.034 |
+| Hours look-up: an all-day event whose email links to a page with the times (firmware 0.9.25) | Sonnet 5.5 with the web fetch tool | about 11,400 (the fetched page is part of the input) | about 400 / 1,500 | $0.027 / $0.04 |
 | Calendar check with a timetable PDF | Sonnet 5.5, thinking on | depends on the PDF, a few thousand per page | up to 16,000 | about $0.05 to $0.18 |
 | About-me notes from 150 sent emails (PC, once) | Sonnet 5.5, thinking on | the 150 emails | up to 16,000 | about $0.10 |
 
@@ -54,7 +57,8 @@ Calls that cost nothing: a reply draft until you press Draft reply on Discord (t
 | Briefings | 30 | $0.32 |
 | Calendar checks | 40 emails and posts | $0.38 |
 | Timetable PDFs | 1 or 2 | $0.15 |
-| **Total (estimate)** | | **about $1.45 a month, or $0.05 a day** |
+| Hours look-ups | 3 | $0.08 |
+| **Total (estimate)** | | **about $1.55 a month, or $0.05 a day** |
 
 The board's status shows the real figure for the day (`python manage.py esp status`, line "AI today"). A quiet day costs under one cent; a day with several drafts and a timetable PDF can reach $0.20.
 
@@ -82,13 +86,32 @@ When the cap is reached, sorting, drafts and written summaries stop until local 
 
 All board calls use structured outputs (`output_config.format` with a JSON schema), so no answer needs a retry for being malformed, and no call uses tools.
 
+## Phone calls
+
+The PC phones the owner when a Claude Code session needs an answer and they're away (and for the board's home alerts). Telnyx bills each call in parts; these are the real rates from the account's detail records (13 December 2026, 16 calls, 20 billed minutes, $0.92 in all):
+
+| Part | Rate | Per typical call (1 billed minute, 3 things said, 3 replies) |
+|---|---|---|
+| Carrier: outbound to a Greek mobile | $0.0325 a minute, rounded up to whole minutes | $0.033 |
+| Call control (TeXML) | $0.002 a minute | $0.002 |
+| Media stream of the owner's side to the PC (for the PC's recognition) | $0.0035 a minute | $0.004 |
+| Speech recognition on the line (Deepgram, each reply) | $0.005 a minute of listening | $0.002 |
+| Voice (Azure neural voices through Telnyx) | $0.000024 a character | $0.007 |
+| Answering-machine detection | $0.002 a call, only when MACHINE_DETECTION is on (off) | $0 |
+| **A call** | | **about $0.05** |
+| The Greek number | $1.00 a month | |
+
+The carrier minute is most of it, and it is rounded up: a 42-second call costs a full minute. The account is prepaid; the balance after the first 16 calls was $7.12.
+
+The PC re-reads each reply with Azure Speech (recognition, not the voice), sending the stretch of audio around the reply once as Greek and once as English. That is about 30 seconds of audio for a call, 15 minutes for 30 calls: $0.25 at the Standard rate of $1 an hour, or nothing within the free tier's 5 hours.
+
 ## Other services
 
 | Service | What it does here | Plan and price | Use per month |
 |---|---|---|---|
-| Azure AI Speech | Turns the Greek briefing, reminders and alerts into speech (`el-GR` neural voice) on the relay | Free tier F0: 500,000 characters of neural text-to-speech a month; then about $15 to $16 per million characters | About 100,000 characters (the alarm plays up to 3 times a day, about 800 characters each, plus reminders) |
+| Azure AI Speech | Turns the Greek briefing, reminders and alerts into speech (`el-GR` neural voice) on the relay; reads call replies on the PC | Free tier F0: 500,000 characters of neural text-to-speech and 5 hours of recognition a month; Standard: about $15 per million characters and $1 an hour | About 100,000 characters (the alarm on days that need it, up to 3 plays of about 800 characters, plus reminders) and about 15 minutes of recognition |
 | Voice Monkey | Plays the audio and the wake-up playlist on the Echo | Free: 200 requests a month. Hobby: $6.99 a month for 15,000 | About 120 to 200 (see below) |
-| Telnyx | Phone calls from the PC when a Claude Code session needs an answer | $1 setup, $1 a month for a Greek number, plus per-minute rates | Not live yet: $0 |
+| Telnyx | Phone calls from the PC when a Claude Code session needs an answer, and home alerts | $1 setup, $1 a month for a Greek number, about $0.05 a call (see [Phone calls](#phone-calls)) | About 30 calls |
 | Shared hosting (relay) | PHP relay between the board, Discord, Azure and Voice Monkey | Existing plan | No extra cost |
 | Cloudflare Tunnel | HTTPS address for the relay | Free | |
 | Discord | Alerts, buttons, slash commands | Free | |
@@ -99,7 +122,7 @@ All board calls use structured outputs (`output_config.format` with a JSON schem
 
 ### Voice Monkey's free limit
 
-Every spoken item is one Voice Monkey request, and so is starting the playlist. A morning at home uses up to 4 (the alarm, two repeats if "I'm up" is not pressed, and the music), about 120 a month, and the reminders 30 minutes before events add one each. On a busy month this approaches the free plan's 200 requests. When the limit is reached, the Echo stays silent until the next month; Discord still gets everything. If that happens, the options are pressing "I'm up" sooner (fewer repeats), fewer reminders, or the Hobby plan.
+Every spoken item is one Voice Monkey request, and so is starting the playlist. A morning with the alarm uses up to 4 (the alarm, two repeats if "I'm up" is not pressed, and the music). Since firmware 0.9.29 the alarm only plays on days that need it, about 20 a month, so mornings use about 80; the reminders 30 minutes before events and the "time to go" reminders before a trip add one each. On a busy month this approaches the free plan's 200 requests. When the limit is reached, the Echo stays silent until the next month; Discord still gets everything. If that happens, the options are pressing "I'm up" sooner (fewer repeats), fewer reminders, or the Hobby plan.
 
 ## Cost review
 

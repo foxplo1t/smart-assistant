@@ -80,12 +80,17 @@ def _load():
         log.warning(f"Local speech recognition unavailable: {_error}")
 
 
-def warm():
-    """Start loading the model in the background (called when a call is placed)."""
+def warm(whisper=False):
+    """Get ready for a call's replies (called when a call is placed): open the Azure connections, and
+    load Whisper in the background only when it's the one reading (Azure off). With Azure on it's
+    the fallback, loaded when first needed: 1.6 GB of memory and a few seconds of full CPU per call
+    saved."""
     global _loading, _last_used
     if not ENABLED:
         return
     azure_stt.warm()
+    if azure_stt.ENABLED and not whisper:
+        return
     with _lock:
         _last_used = time.time()
         if _model is not None or (_loading and _loading.is_alive()):
@@ -95,7 +100,7 @@ def warm():
 
 
 def _get(wait_s):
-    warm()
+    warm(whisper=True)
     t = _loading
     if t and t.is_alive():
         t.join(wait_s)
