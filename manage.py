@@ -202,17 +202,18 @@ def status():
         pid = read_pid(name)
         print(f"{name:8} {'running' if pid and alive(pid) else 'stopped'}" + (f" (pid {pid})" if pid else ""))
     print(f"tunnel   {config.public_url() or '-'}")
-    if config.calls_paused():
-        print(f"paused   {config.calls_paused()}")
     try:
         s = local("/internal/status")
+        if s.get("paused"):  # the server's view: it knows when you were last up (quiet hours end early)
+            print(f"paused   {s['paused']}")
         for w in s["waiting"]:
             print(f"waiting  {w['where']} (Claude finished {w['since_min']} min ago)")
         if s["call"]:
             print(f"on call  {s['call']['items']} item(s), answered={s['call']['answered']}")
         print(f"calls    {s['calls_last_hour']} in the last hour (max {config.MAX_CALLS_PER_HOUR})")
     except Exception:
-        pass
+        if config.calls_paused():
+            print(f"paused   {config.calls_paused()}")
 
 
 def test(text):
