@@ -68,6 +68,17 @@ def main():
     check("loop cut keeps a non-loop", local_stt.first_period([1, 2, 3, 4]) == [1, 2, 3, 4])
     words = [" Option", " two", ",", " option", " two", ",", " please"]
     check("loose loop cut: 'Option two, option two, please'", "".join(local_stt.cut_loop(words)) == " Option two,")
+    tl = lambda s: "".join(local_stt.cut_tail_loop(s)).strip()
+    words = [" Thank", " you", ".", " Yes", ".", " Yes", ".", " Yes", ".", " Yes", ".", " Yes", ".", " Yes", "."]
+    check("made-up loop after the reply goes: 'Thank you. Yes. Yes. Yes...'", tl(words) == "Thank you.", tl(words))
+    words = [" Send", " it", " to", " Maria", ",", " to", " Maria", ",", " to", " Maria", ",", " to"]
+    check("a 2-word loop after the reply goes", tl(words) == "Send it", tl(words))
+    words = [" Yes", ".", " Yes", ".", " Yes", "."]
+    check("a reply that is only the loop keeps one round", tl(words) == "Yes.", tl(words))
+    words = [" Yes", ",", " yes", ",", " send", " it"]
+    check("a repeat that isn't at the end stays", local_stt.cut_tail_loop(words) == words)
+    words = [" Option", " one", ".", " Yes", ".", " Yes", "."]
+    check("two repeats aren't a loop", local_stt.cut_tail_loop(words) == words)
     words = [" Tell", " Claude", " to", " tell", " Bob"]
     check("no cut when only one word repeats", local_stt.cut_loop(words) == words)
     for junk in ("Thank you.", "Thanks for watching!", "Υπότιτλοι από την κοινότητα Amara.org", "Ευχαριστώ πολύ."):

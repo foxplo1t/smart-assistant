@@ -382,7 +382,7 @@ def main():
     (state / "public_url").write_text(PUBLIC)
     (state / "local_token").write_text(LOCAL)
     env = dict(os.environ, CALLME_STATE_DIR=str(state), CALLME_LOG_FILE=str(state / "sim.log"),
-               CALLME_DRY_RUN="1", CALLME_OVERRIDE_PORT=str(PORT),
+               CALLME_DRY_RUN="1", CALLME_OVERRIDE_PORT=str(PORT), CALLME_OVERRIDE_PROVIDER="twilio",
                CALLME_OVERRIDE_IDLE_MINUTES_BEFORE_CALL="0.01", CALLME_OVERRIDE_RETRY_MINUTES="0.01",
                CALLME_OVERRIDE_CALL_ONLY_WHEN_AWAY_FROM_PC="false", CALLME_OVERRIDE_SUMMARIZER="heuristic",
                CALLME_OVERRIDE_MAX_CALLS_PER_HOUR="50", CALLME_OVERRIDE_BATCH_SECONDS="5", CALLME_OVERRIDE_QUIET_HOURS="none",

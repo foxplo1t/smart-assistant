@@ -46,7 +46,9 @@ RETRY_MINUTES = float(env("RETRY_MINUTES", "10"))
 # Voices / speech models are named differently per provider; a value meant for the other one is ignored.
 _tv, _sm = env("TTS_VOICE"), env("SPEECH_MODEL")
 if PROVIDER == "telnyx":
-    TTS_VOICE = _tv if _tv and not _tv.startswith("Google.") else "Polly.Arthur-Neural"  # British male
+    # TELNYX_TTS_VOICE wins (e.g. Azure.en-GB-RyanNeural), so TTS_VOICE can keep a Twilio voice.
+    _tv = env("TELNYX_TTS_VOICE") or (_tv if _tv and not _tv.startswith("Google.") else None)
+    TTS_VOICE = _tv or "Polly.Arthur-Neural"  # British male
     SPEECH_MODEL = _sm if _sm and "/" in _sm else "deepgram/nova-3"
 else:
     TTS_VOICE = _tv or "Google.en-GB-Chirp3-HD-Charon"  # natural British male

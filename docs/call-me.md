@@ -68,7 +68,7 @@ While the server runs it also checks the relay every 15 seconds (`pc.php`) for a
 `PROVIDER=telnyx|twilio` in `.env`; everything provider-specific is in `providers.py`.
 - **Telnyx** (Greek +30 local number, $1 setup + $1/month): `telnyx_setup.py` allows calls to Greece on the outbound
   profile, creates the TeXML app `call-me`, links your Greek number and switches `PROVIDER=telnyx`. Voice
-  `Polly.Arthur-Neural` (British male), speech `deepgram/nova-3`. Webhooks: Ed25519 signature when `TELNYX_PUBLIC_KEY`
+  `Polly.Arthur-Neural` (British male), speech `deepgram/nova-3`. A different Telnyx voice goes in `TELNYX_TTS_VOICE` (any `Polly.`, `Azure.`, `Telnyx.NaturalHD.` ... voice Telnyx's `<Say>` accepts), so `TTS_VOICE` can keep the Twilio one. The number went live on 2026-12-13; the first live call showed the PC's recogniser making up a loop after the reply ("Thank you. Yes. Yes. Yes."), which `local_stt.cut_tail_loop` now drops. Webhooks: Ed25519 signature when `TELNYX_PUBLIC_KEY`
   is set (Portal > Keys & Credentials > Public Key); otherwise per-call 128-bit secret + CallSid pinned on first contact.
 - Tests: `tests/sim_test.py` (Twilio mode) and `tests/sim_telnyx_test.py` (Telnyx mode), no real calls. `tests/sim_local_stt_test.py` streams speech made with the Windows voice and checks that the PC recovers what the phone missed (loads the real model). `tests/speech_test.py`: reply matching in English and Greek.
 

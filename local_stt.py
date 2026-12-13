@@ -155,6 +155,28 @@ def cut_loop(words):
     return words
 
 
+def cut_tail_loop(words):
+    """A loop that starts after the real reply ("Thank you. Yes. Yes. Yes. Yes."), made up from the
+    silence after the speech (heard on the first live Telnyx call, 2026-12-13): a run of the same
+    1-4 words three or more times to the end. After real words the whole run goes (it was never
+    said); a reply that is nothing but the run keeps one round of it."""
+    real = [(i, re.sub(r"[^\w]", "", w).lower()) for i, w in enumerate(words)]
+    real = [(i, w) for i, w in real if w]
+    best = None
+    for p in range(1, 5):
+        for s in range(len(real) - 3 * p + 1):
+            if all(real[k][1] == real[k - p][1] for k in range(s + p, len(real))):
+                if best is None or s < best[0]:
+                    best = (s, p)
+                break
+    if best is None:
+        return words
+    s, p = best
+    if s == 0:
+        return words[:real[p][0]]  # only the loop: one round of it
+    return words[:real[s][0]]
+
+
 def _recognize(m, speech, hints):
     """One encoder pass over just the speech (not Whisper's usual padded 30 s: about 10x faster
     on this CPU), language from that same pass, then a short decode."""
@@ -179,7 +201,7 @@ def _recognize(m, speech, hints):
     eot = ids("<|endoftext|>")
     seq = res.sequences_ids[0] if res.sequences_ids else []
     seq = first_period([i for i in seq if i < eot])
-    text = "".join(cut_loop([tok.decode([i]) for i in seq])).strip().rstrip(",")
+    text = "".join(cut_tail_loop(cut_loop([tok.decode([i]) for i in seq]))).strip().rstrip(",")
     return text, lang, res.scores[0], res.no_speech_prob
 
 
