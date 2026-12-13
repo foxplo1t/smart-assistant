@@ -25,7 +25,10 @@ The PC is optional. When it is on, a second component phones the user when a Cla
 
 **Calendar and university**
 - Reads the iCloud calendar over CalDAV and builds a morning briefing timed to the day's first event.
+- Times the wake-up by how the owner gets there: the time to get ready, a walk in town, or for another city the walk to the bus station, the intercity timetable (weekday, Saturday, Sunday), the ride and the last leg. It picks the last bus that still arrives on time, says so when even the first bus of the day is late, and gives the plan in the briefing, in an evening note the night before and in a "time to go" reminder on Discord and the Echo. The profile lives in a file kept out of git (format: travel.example.json).
 - Watches university email, the department website (including timetable PDFs) and the exam schedule, then proposes calendar changes on Discord with Apply, Skip and Undo.
+- Proposes meetings as well as classes: office hours, a supervisor, the secretariat, with relative days ("την ερχόμενη Τρίτη") and short hours ("12-2") read correctly.
+- When an email gives an event's day but no hours and links the event's page, a second Sonnet call opens the page (Anthropic's web fetch) and reads the hours, quoting the line on the Discord card.
 - Spots appointments and bookings in ordinary email and offers to add them.
 
 **Voice**
@@ -139,6 +142,7 @@ voicemail.py             call-me: tells a voicemail from the owner (greeting or 
 callme_watch.py          call-me: starts the call server when the board phones and it isn't running
 profile_build.py         One-off generation of the owner's writing profile
 timetable.py             Imports the semester timetable into the calendar (format: timetable.example.json)
+travel.example.json      How the owner gets places; copied to travel.json (kept out of git), sent by `manage.py esp travel`
 tests/                   Simulated end-to-end tests (no real calls or messages)
 docs/                    Architecture, design decisions, cost, resource use, security, development log
 ```
@@ -198,7 +202,7 @@ Relay setup, including the Discord application and the Cloudflare Tunnel, is des
 
 ## Status
 
-The email, calendar, Discord, Echo and update features are in daily use. Outbound phone calls went live on a Greek number in December 2026.
+The email, calendar, Discord, Echo and update features are in daily use. Outbound phone calls went live on a Greek number in December 2026. Meeting proposals, hours read from event pages and travel-aware wake-ups were added in December 2026 (firmware 0.9.24 to 0.9.26).
 
 ## Author
 

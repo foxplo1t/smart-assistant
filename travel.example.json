@@ -1,0 +1,45 @@
+{
+  "_about": "Copy to travel.json (kept out of git), change it to your own trips, then: python manage.py esp travel. Minutes everywhere; place words are matched without case or Greek accents.",
+  "ready": 45,
+  "early": 10,
+  "local": 20,
+  "online_ready": 15,
+  "online": [
+    "zoom",
+    "teams",
+    "google meet",
+    "meet.google",
+    "webex",
+    "online",
+    "διαδικτυακ"
+  ],
+  "trips": [
+    {
+      "name": "Αθήνα",
+      "by": "ΚΤΕΛ",
+      "match": [
+        "αθηνα",
+        "athens",
+        "πειραια"
+      ],
+      "to_station": 20,
+      "margin": 10,
+      "ride": 300,
+      "weekday": "07:00 09:00 11:00 13:00 15:00 17:00",
+      "saturday": "08:00 12:00 16:00",
+      "sunday": "09:00 15:00",
+      "onward": [
+        {
+          "match": [
+            "πειραια"
+          ],
+          "minutes": 45
+        },
+        {
+          "match": [],
+          "minutes": 30
+        }
+      ]
+    }
+  ]
+}

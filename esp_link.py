@@ -27,6 +27,11 @@
   python manage.py esp vault check  dump the board's storage and look for your secrets in it
   python manage.py esp release      build, sign and publish the firmware (version in esp32/platformio.ini);
                                     the board installs it over Wi-Fi and rolls back if it misbehaves
+  python manage.py esp travel [FILE]
+                                    send how you get places (default travel.json, kept out of git; see
+                                    travel.example.json): the wake-up then counts getting ready and the
+                                    trip, and trips get an evening note and a "time to go" reminder
+  python manage.py esp travel off   back to the plain rule (an hour before the first event)
   python manage.py esp brief        send today's morning briefing to Discord now (also /briefing in Discord)
   python manage.py esp calendar     read the iCloud calendar again and show the schedule the drafts get
   python manage.py esp calendar --write
@@ -102,7 +107,7 @@ OPTIONAL = [(u, ue) for u, _, ue, _ in EXTRA_ACCOUNTS] + [(p, pe) for _, p, _, p
             # Wi-Fi watch (esp32/src/guard.h): addresses to alert about every time they join.
             ("watch", "WATCH_WIFI_MACS")]
 # Built from several .env values by `provision` (briefing_setting, weather_setting).
-DERIVED = ("brief", "wx", "echo")
+DERIVED = ("brief", "wx", "echo", "travel")
 HIDDEN = ("wifi_pass", "imap_pass", "imap_pass2", "imap_pass3", "api_key", "relay_secret", "cal_pass")
 SCHEDULE_HEADING = "## My schedule"
 LABELS = {"urgent": "URGENT", "needs_reply": "REPLY", "task": "TASK", "fyi": "FYI", "noise": "NOISE",
@@ -375,6 +380,8 @@ def cmd_provision(board, wait=60):
             sys.exit("ECHO_HOURS should look like 10:00-22:10")
         values["echo"] = hours
     values["brief"] = briefing_setting()
+    if TRAVEL_FILE.is_file():
+        values["travel"] = travel_setting(TRAVEL_FILE)[0]
     wx = weather_setting()
     if wx:
         values["wx"] = wx
@@ -401,6 +408,8 @@ def cmd_provision(board, wait=60):
             shown = values[key]
         elif key == "style":
             shown = f"({len(values[key])} characters)"
+        elif key == "travel":
+            shown = "(from travel.json)"
         elif key == "ai_cap":
             shown = "$" + values[key].lstrip("$")
         elif key == "vip":
@@ -859,6 +868,60 @@ def with_schedule(text, schedule):
     return (base + "\n\n" if base else "") + schedule.rstrip() + "\n"
 
 
+TRAVEL_FILE = Path(__file__).resolve().parent / "travel.json"
+TRAVEL_MAX = 2900  # bytes: the SET line (base64) must fit the board's 4096-byte console line
+
+
+def travel_setting(path):
+    """travel.json as one compact line, checked enough to catch typos before the board sees it."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        sys.exit(f"Couldn't read {path}: {e}")
+    if not isinstance(data, dict):
+        sys.exit(f"{path} should hold one JSON object.")
+    data = {k: v for k, v in data.items() if not k.startswith("_")}
+    for t in data.get("trips", []):
+        if not t.get("name") or not t.get("match") or not t.get("weekday"):
+            sys.exit(f"{path}: every trip needs \"name\", \"match\" and a \"weekday\" timetable.")
+        for day in ("weekday", "saturday", "sunday"):
+            for hm in str(t.get(day, "")).replace(",", " ").split():
+                if not re.fullmatch(r"\d{1,2}:\d{2}", hm):
+                    sys.exit(f"{path}: \"{hm}\" in {day} is not a time like 07:30.")
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    if len(text.encode("utf-8")) > TRAVEL_MAX:
+        sys.exit(f"{path} is too long for the board ({len(text.encode('utf-8'))} bytes, at most {TRAVEL_MAX}): "
+                 "shorten the match lists.")
+    return text, data
+
+
+def cmd_travel(board, args):
+    if args and args[0] == "off":
+        value, data = "off", None
+    else:
+        path = Path(args[0]) if args else TRAVEL_FILE
+        if not path.is_absolute():
+            path = TRAVEL_FILE.parent / path
+        if not path.is_file():
+            sys.exit(f"No {path.name}. Copy travel.example.json to travel.json and change it to your own trips.")
+        value, data = travel_setting(path)
+    b64 = base64.b64encode(value.encode("utf-8")).decode("ascii")
+    ev = board.request(f"SET travel {b64}", {"ok"})
+    if not ev or ev.get("evt") != "ok":
+        if (ev or {}).get("msg") == "unknown setting":
+            sys.exit("This firmware has no travel planning yet. Update it first: python manage.py esp release")
+        sys.exit(f"Saving the travel setting failed: {(ev or {}).get('msg', 'no answer')}")
+    if data is None:
+        out("Travel planning is off: the wake-up is an hour before the first event again.")
+    else:
+        trips = ", ".join(t["name"] for t in data.get("trips", [])) or "none"
+        out(f"Saved: ready {data.get('ready', 60)} min, in town {data.get('local', 10)} min, trips: {trips}.")
+    st = board.request("STATUS", {"status"})
+    b = (st or {}).get("briefing") or {}
+    if b.get("next"):
+        out(f"Next wake-up: {b['next']}")
+
+
 def cmd_brief(board):
     ev = board.request("BRIEF", {"ok"})
     if not ev or ev.get("evt") != "ok":
@@ -1237,7 +1300,7 @@ def main(args):
         import release
         return release.main(args[1:])
     if sub not in ("flash", "provision", "status", "watch", "inbox", "muted", "mute", "unmute", "draft", "tidy",
-                   "profile", "vault", "brief", "calendar", "school", "news", "exams", "say", "alarm"):
+                   "profile", "vault", "brief", "calendar", "school", "news", "exams", "say", "alarm", "travel"):
         return out(__doc__)
     port = find_port()
     if sub == "flash":
@@ -1262,6 +1325,8 @@ def main(args):
             return cmd_say(board, args[1:])
         if sub == "alarm":
             return cmd_alarm(board, args[1:])
+        if sub == "travel":
+            return cmd_travel(board, args[1:])
         if sub in ("mute", "unmute"):
             return cmd_mute(board, args[1] if len(args) > 1 else "", undo=sub == "unmute")
         {"provision": cmd_provision, "status": cmd_status, "watch": cmd_watch, "inbox": cmd_inbox,

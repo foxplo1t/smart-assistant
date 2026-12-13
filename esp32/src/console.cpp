@@ -25,7 +25,7 @@ namespace console {
 volatile bool reconnectRequested = false;
 static StatusFn statusFn = nullptr;
 static ActionFn inboxFn = nullptr;
-static const size_t MAX_LINE = 1024;
+static const size_t MAX_LINE = 4096;  // a SET of the travel profile (base64) is the longest
 static std::mutex outMu;  // the mail loop and the relay task both write
 
 struct Port {

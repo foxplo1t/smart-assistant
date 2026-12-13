@@ -24,6 +24,7 @@
 #include "news.h"
 #include "relay_link.h"
 #include "store.h"
+#include "travel.h"
 #include "writer.h"
 
 namespace briefing {
@@ -110,6 +111,25 @@ static Times times() {
   }
   if (b != std::string::npos) t.earliestMin = cal::minutesOf(s.substr(b + 1), t.earliestMin);
   return t;
+}
+
+static std::string hhmm(long long t);
+
+// The travel profile (setting "travel"), parsed again only when it changes.
+static travel::Profile profile() {
+  static std::string seen = "\x01";
+  static travel::Profile p;
+  std::string s = store::getSetting("travel");
+  if (s != seen) {
+    seen = s;
+    std::string err;
+    if (!travel::parse(s, p, err)) console::error("travel", err);
+  }
+  return p;
+}
+
+static long long wakeAt(const travel::Profile& p, long long day, const Times& t, const cal::Event** why = nullptr) {
+  return travel::wakeTime(p, day, events, t.defaultMin, t.leadMin, t.earliestMin, why);
 }
 
 // A Stream that appends to a std::string, up to a cap (the body is never held twice).
@@ -438,6 +458,11 @@ static void send(long seq, bool manual, void (*freeLink)(), bool alarm) {
     lines = writer::briefingLines(b, BRIEF_LINES);
     spoken.clear();
   }
+  {
+    travel::Profile prof = profile();
+    std::lock_guard<std::mutex> l(mu);
+    for (const auto& tp : travel::trips(prof, today, events)) lines.push_back("Getting there: " + travel::describe(tp.first, tp.second));
+  }
   if (!calendarOn())
     lines.push_back("(Calendar not connected: add ICLOUD_EMAIL and ICLOUD_APP_PASSWORD to .env on the PC, then "
                     "run: python manage.py esp provision)");
@@ -511,12 +536,75 @@ bool nearWake() {
   if (now < 1700000000) return false;
   Times t = times();
   if (t.off) return false;
+  travel::Profile prof = profile();
   long long today = cal::dayStart(now);
   std::lock_guard<std::mutex> l(mu);
   if (pendingUntil) return true;
   for (long long d : {today, cal::nextDay(today)})
-    if (health::nearWake(now, cal::wakeTime(d, events, t.defaultMin, t.leadMin, t.earliestMin))) return true;
+    if (health::nearWake(now, wakeAt(prof, d, t))) return true;
   return false;
+}
+
+// The evening before a trip or an early wake-up: a Discord note with the plan (from 21:00). And on
+// the day, 15 minutes before leaving home for a trip: a reminder on Discord and, if you're home,
+// on the Echo.
+static const int EVENING_MIN = 21 * 60;
+static const long long LEAVE_NOTICE_S = 15 * 60;
+
+static void travelNotes(const travel::Profile& prof, const Times& t, long long now) {
+  if (!prof.on) return;
+  long long today = cal::dayStart(now), tomorrow = cal::nextDay(today);
+  static long eveningDay = 0;
+  long tomorrowYmd = ymd(tomorrow + 12 * 3600);
+  if (now >= today + EVENING_MIN * 60LL && eveningDay != tomorrowYmd) {
+    std::vector<std::string> lines;
+    long long wake;
+    const cal::Event* why = nullptr;
+    std::string whyTitle;
+    {
+      std::lock_guard<std::mutex> l(mu);
+      wake = wakeAt(prof, tomorrow, t, &why);
+      if (why) whyTitle = why->title;
+      for (const auto& tp : travel::trips(prof, tomorrow, events)) lines.push_back(travel::describe(tp.first, tp.second));
+    }
+    eveningDay = tomorrowYmd;
+    Preferences p;
+    bool sent = false;
+    if (p.begin(NS, false)) {
+      sent = p.getInt("eve", 0) == (int32_t)tomorrowYmd;
+      if (!sent) p.putInt("eve", (int32_t)tomorrowYmd);
+      p.end();
+    }
+    if (!sent && (!lines.empty() || wake < tomorrow + t.defaultMin * 60LL)) {
+      long long usual = tomorrow + t.defaultMin * 60LL;
+      lines.insert(lines.begin(), "Wake-up tomorrow at " + hhmm(wake) + (whyTitle.empty() ? "" : " (for " + whyTitle + ")") +
+                                      (wake < usual ? ", earlier than your usual " + hhmm(usual) : std::string()) + ".");
+      relayproto::Extra extra;
+      extra.color = "blue";
+      relay::notify("e" + std::to_string(tomorrowYmd), "Tomorrow: " + cal::dayName(tomorrow + 12 * 3600), lines, {}, extra);
+    }
+  }
+  static std::vector<std::string> reminded;
+  std::vector<std::pair<cal::Event, travel::Plan>> ts;
+  {
+    std::lock_guard<std::mutex> l(mu);
+    ts = travel::trips(prof, today, events);
+  }
+  for (const auto& tp : ts) {
+    const travel::Plan& pl = tp.second;
+    if (now < pl.leave - LEAVE_NOTICE_S || now > pl.leave) continue;
+    std::string id = "g" + std::to_string((long)(pl.depart / 60)) + tp.first.uid.substr(0, 12);
+    if (std::find(reminded.begin(), reminded.end(), id) != reminded.end()) continue;
+    reminded.push_back(id);
+    if (reminded.size() > 20) reminded.erase(reminded.begin());
+    relayproto::Extra extra;
+    extra.color = "blue";
+    relay::notify(id, "Time to get going", {travel::describe(tp.first, pl)}, {}, extra);
+    std::string by = pl.trip->by.empty() ? std::string("λεωφορείο") : pl.trip->by;
+    echo::say("leave reminder", {{"el", echo::speakable("Σε λίγο πρέπει να φύγεις για " + pl.trip->name + ". Φύγε στις " +
+                                                         hhmm(pl.leave) + ", το " + by + " φεύγει στις " +
+                                                         hhmm(pl.depart) + ".")}});
+  }
 }
 
 void tick(void (*freeLink)()) {
@@ -564,11 +652,13 @@ void tick(void (*freeLink)()) {
   }
   Times t = times();
   if (t.off) return;
+  travel::Profile prof = profile();
   long long today = cal::dayStart(now), wake;
   {
     std::lock_guard<std::mutex> l(mu);
-    wake = cal::wakeTime(today, events, t.defaultMin, t.leadMin, t.earliestMin);
+    wake = wakeAt(prof, today, t);
   }
+  travelNotes(prof, t, now);
   long day = ymd(today + 12 * 3600);
   static long lookedDay = 0;
   if (now >= wake - 5 * 60 && now < wake && lookedDay != day) {  // a fresh look for the phone first
@@ -622,6 +712,7 @@ static std::string hhmm(long long t) {
 
 std::string statusFields() {
   Times t = times();
+  travel::Profile prof = profile();
   long long now = time(nullptr);
   std::lock_guard<std::mutex> l(mu);
   std::string s = ",\"calendar\":{\"state\":\"" + calState + "\",\"events\":" + std::to_string(events.size()) +
@@ -633,10 +724,10 @@ std::string statusFields() {
   if (t.off) {
     s += "\"off\":true";
   } else if (timeOk()) {
-    long long today = cal::dayStart(now), wake = cal::wakeTime(today, events, t.defaultMin, t.leadMin, t.earliestMin);
+    long long today = cal::dayStart(now), wake = wakeAt(prof, today, t);
     if (now > wake + LATE_S || (!lastBriefDay.empty() && lastBriefDay == std::to_string(ymd(today + 12 * 3600)))) {
       long long next = cal::nextDay(today);
-      wake = cal::wakeTime(next, events, t.defaultMin, t.leadMin, t.earliestMin);
+      wake = wakeAt(prof, next, t);
       s += "\"next\":\"tomorrow " + hhmm(wake) + "\"";
     } else {
       s += "\"next\":\"" + std::string(now >= wake ? "now " : "today ") + hhmm(wake) + "\"";

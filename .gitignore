@@ -13,6 +13,8 @@ relay/build/
 ABOUT_ME.md
 timetable_*.json
 !timetable.example.json
+# how you get places (your town, walks, buses): manage.py esp travel
+travel.json
 # your own wake-up sound (its licence is yours to check)
 relay/public/alarm.mp3
 

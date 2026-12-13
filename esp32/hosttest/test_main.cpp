@@ -24,6 +24,7 @@
 #include "../src/smtp.h"
 #include "../src/sorter.h"
 #include "../src/writer.h"
+#include "../src/travel.h"
 
 static int failures = 0, checks = 0;
 
@@ -2123,6 +2124,98 @@ static void testAccounts() {
   CHECK(accounts::nextDue(s, 0x00000100u) == 1);          // after the wrap, still the most overdue
 }
 
+static void testTravel() {
+  CHECK_EQ(travel::fold("Σίνδος ΘΕΣΣΑΛΟΝΊΚΗ Zoom ΐ"), "σινδοσ θεσσαλονικη zoom ι");
+  const char* prof =
+      "{\"ready\":60,\"early\":10,\"local\":10,\"online_ready\":15,\"online\":[\"zoom\"],"
+      "\"trips\":[{\"name\":\"Θεσσαλονίκη\",\"by\":\"ΚΤΕΛ\",\"match\":[\"Θεσσαλονίκ\",\"Σίνδο\"],\"to_station\":15,"
+      "\"margin\":5,\"ride\":90,\"weekday\":\"06:00 06:30 07:30 08:30 09:30 10:30\","
+      "\"saturday\":\"07:30 08:30 09:30\",\"onward\":[{\"match\":[\"σινδο\"],\"minutes\":60},{\"match\":[],\"minutes\":30}]}]}";
+  travel::Profile p;
+  std::string err;
+  CHECK(travel::parse(prof, p, err) && p.on && p.trips.size() == 1);
+  if (p.trips.size() != 1) return;
+  CHECK(p.trips[0].sunday == p.trips[0].saturday && p.trips[0].weekday.front() == 6 * 60);
+
+  // Saturday 19 Dec: the CTF in Sindos at 09:00. The first bus (07:30) is the only one: late.
+  cal::Event ctf;
+  ctf.title = "UniHack CTF";
+  ctf.location = "Εργαστήριο Ευφυών Συστημάτων, Πολυτεχνική Σχολή ΔΙΠΑΕ, Σίνδος";
+  ctf.start = W(2026, 12, 19, 9);
+  ctf.end = W(2026, 12, 19, 19);
+  travel::Plan pl = travel::plan(p, ctf);
+  CHECK(pl.kind == travel::Plan::TRIP && pl.late);
+  CHECK(pl.depart == W(2026, 12, 19, 7, 30) && pl.leave == W(2026, 12, 19, 7, 10) && pl.wake == W(2026, 12, 19, 6, 10));
+  CHECK(pl.arrive == W(2026, 12, 19, 10));
+  CHECK_EQ(travel::describe(ctf, pl), "UniHack CTF 09:00 in Θεσσαλονίκη: leave home 07:10 for the 07:30 ΚΤΕΛ, there about "
+                                      "10:00 (after the start: it's the first one that day).");
+  std::vector<cal::Event> evs = {ctf};
+  const cal::Event* why = nullptr;
+  CHECK(travel::wakeTime(p, W(2026, 12, 19), evs, 8 * 60, 60, 6 * 60 + 30, &why) == W(2026, 12, 19, 6, 10));
+  CHECK(why && why->title == "UniHack CTF");
+  CHECK(travel::trips(p, W(2026, 12, 19), evs).size() == 1);
+
+  // A weekday in the city centre at 12:00: the 09:30 bus (12:00 - 10 - 90 - 30 = 10:10).
+  cal::Event city;
+  city.title = "Συνέντευξη";
+  city.location = "Τσιμισκή 10, Θεσσαλονίκη";
+  city.start = W(2026, 12, 16, 12);
+  city.end = W(2026, 12, 16, 13);
+  pl = travel::plan(p, city);
+  CHECK(pl.kind == travel::Plan::TRIP && !pl.late && pl.depart == W(2026, 12, 16, 9, 30) && pl.arrive == W(2026, 12, 16, 11, 30));
+  evs = {city};
+  CHECK(travel::wakeTime(p, W(2026, 12, 16), evs, 8 * 60, 60, 6 * 60 + 30) == W(2026, 12, 16, 8));  // not before the usual
+
+  // A class in town at 09:00: ready 60 + walk 10 + early 10 -> 07:40. Before, it was 08:00.
+  cal::Event cls;
+  cls.title = "Δίκτυα Η/Υ (Θ)";
+  cls.location = "Αίθουσα 302";
+  cls.start = W(2026, 12, 15, 9);
+  cls.end = W(2026, 12, 15, 12);
+  pl = travel::plan(p, cls);
+  CHECK(pl.kind == travel::Plan::LOCAL && pl.leave == W(2026, 12, 15, 8, 40) && pl.wake == W(2026, 12, 15, 7, 40));
+  evs = {cls};
+  CHECK(travel::wakeTime(p, W(2026, 12, 15), evs, 8 * 60, 60, 6 * 60 + 30) == W(2026, 12, 15, 7, 40));
+  CHECK(cal::wakeTime(W(2026, 12, 15), evs, 8 * 60, 60, 6 * 60 + 30) == W(2026, 12, 15, 8));
+
+  // Online (the title says Zoom, no place): up 15 minutes before; never a trip.
+  cal::Event zoom;
+  zoom.title = "Προετοιμασία ομάδας UniHack (Zoom)";
+  zoom.start = W(2026, 12, 17, 7);
+  zoom.end = W(2026, 12, 17, 8);
+  pl = travel::plan(p, zoom);
+  CHECK(pl.kind == travel::Plan::ONLINE && pl.wake == W(2026, 12, 17, 6, 45));
+  // A "Wake up" event still wins; all-day events don't count; never before 04:00.
+  cal::Event up;
+  up.title = "Ξύπνημα";
+  up.start = W(2026, 12, 19, 5, 30);
+  up.end = up.start + 600;
+  evs = {ctf, up};
+  CHECK(travel::wakeTime(p, W(2026, 12, 19), evs, 8 * 60, 60, 6 * 60 + 30) == W(2026, 12, 19, 5, 30));
+  cal::Event allday = ctf;
+  allday.allDay = true;
+  allday.start = W(2026, 12, 19);
+  allday.end = W(2026, 12, 20);
+  evs = {allday};
+  CHECK(travel::wakeTime(p, W(2026, 12, 19), evs, 8 * 60, 60, 6 * 60 + 30) == W(2026, 12, 19, 8));
+  cal::Event dawn = cls;
+  dawn.start = W(2026, 12, 15, 4, 30);
+  dawn.end = dawn.start + 3600;
+  evs = {dawn};
+  CHECK(travel::wakeTime(p, W(2026, 12, 15), evs, 8 * 60, 60, 6 * 60 + 30) == W(2026, 12, 15, 4));
+
+  // Off, or broken: the old rule.
+  travel::Profile off;
+  CHECK(travel::parse("off", off, err) && !off.on);
+  CHECK(travel::parse("", off, err) && !off.on);
+  evs = {cls};
+  CHECK(travel::wakeTime(off, W(2026, 12, 15), evs, 8 * 60, 60, 6 * 60 + 30) == W(2026, 12, 15, 8));
+  CHECK(!travel::parse("{\"trips\":[{\"name\":\"X\",\"match\":[\"x\"]}]}", off, err) && !off.on);  // no timetable
+  CHECK(!travel::parse("{\"trips\":[{\"name\":\"X\",\"match\":[\"x\"],\"weekday\":\"7.30\"}]}", off, err));
+  CHECK(!travel::parse("{\"ready\":999}", off, err));
+  CHECK(!travel::parse("not json", off, err));
+}
+
 int main() {
   testAccounts();
   testGuard();
@@ -2151,6 +2244,7 @@ int main() {
   testBudget();
   testListFlag();
   testSend();
+  testTravel();
   printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
 }
