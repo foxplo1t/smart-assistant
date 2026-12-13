@@ -95,6 +95,11 @@ def main():
         check(f"no misheard: {no}", speech.is_reject(no))
     check("a misheard ναι doesn't allow a permission", speech.permission_choice("Με.", False) is None)
     check("doubled word with a stop", speech.clean_answer("Details. Details.") == "Details.")
+    # Greek clauses get the Greek voice.
+    check("voice parts: Greek answer read back",
+          speech.voice_parts("I have: Ανέβασέ το στο GitHub. Shall I send it?")
+          == [("I have:", False), ("Ανέβασέ το στο GitHub.", True), ("Shall I send it?", False)])
+    check("voice parts: English only", speech.voice_parts("Hello there. Bye.") == [("Hello there. Bye.", False)])
     # Both decodes: a known call word wins, then the score; the language is the alphabet used.
     check("known word beats a better score",
           local_stt.pick([("Now.", "el", -0.2, 0.1), ("No.", "en", -0.4, 0.1)])[:2] == ("No.", "en"))

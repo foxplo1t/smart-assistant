@@ -53,6 +53,9 @@ if PROVIDER == "telnyx":
 else:
     TTS_VOICE = _tv or "Google.en-GB-Chirp3-HD-Charon"  # natural British male
     SPEECH_MODEL = _sm if _sm and "/" not in _sm else "deepgram_nova-3"
+# Greek words in what the call says (a Greek answer read back) are spoken by this voice; the English
+# voice read them with an English accent. Empty = the main voice says everything.
+GREEK_VOICE = env("GREEK_TTS_VOICE", "Azure.el-GR-NestorasNeural" if PROVIDER == "telnyx" else "")
 SPEECH_LANGUAGE = env("SPEECH_LANGUAGE", "en-US")
 if PROVIDER == "telnyx":  # Deepgram nova-3 "multi": English and Greek in the same call (Twilio has no such value)
     SPEECH_LANGUAGE = env("TELNYX_SPEECH_LANGUAGE", "multi")

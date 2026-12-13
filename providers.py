@@ -18,6 +18,16 @@ import config
 FINAL = ("completed", "busy", "no-answer", "failed", "canceled")
 
 
+
+def say_parts(node, text):
+    """Say text in the main voice, with any Greek words in the Greek voice."""
+    import speech
+    if not config.GREEK_VOICE:
+        node.say(text, voice=config.TTS_VOICE)
+        return
+    for part, greek in speech.voice_parts(text) or [(text, False)]:
+        node.say(part, voice=config.GREEK_VOICE if greek else config.TTS_VOICE)
+
 class ProviderError(Exception):
     pass
 
@@ -80,13 +90,13 @@ class Twilio:
     def account_ok(self, params):
         return params.get("AccountSid") == config.TWILIO_ACCOUNT_SID
 
-    def gather(self, action, text, hints, stream_url=None):
+    def gather(self, action, text, hints, stream_url=None, quick=False):
         vr = VoiceResponse()
         start_stream(vr, stream_url)
         g = Gather(input="speech", speech_timeout="auto", timeout=config.LISTEN_SECONDS,
                    language=config.SPEECH_LANGUAGE, speech_model=config.SPEECH_MODEL, hints=hints,
                    action=action, method="POST", action_on_empty_result=True)
-        g.say(text, voice=config.TTS_VOICE)
+        say_parts(g, text)
         vr.append(g)
         return str(vr)
 
@@ -160,13 +170,14 @@ class Telnyx:
     def account_ok(self, params):
         return True  # Telnyx's AccountSid is an internal UUID; the per-call secret + CallSid do the work
 
-    def gather(self, action, text, hints, stream_url=None):
+    def gather(self, action, text, hints, stream_url=None, quick=False):
         vr = VoiceResponse()
         start_stream(vr, stream_url, codec="PCMU")  # 8 kHz mu-law, what local_stt.py reads
-        g = Gather(input="speech", timeout=config.LISTEN_SECONDS, speech_timeout=2,
+        # Silence that ends a reply: 1 s for a short one (yes/no, an option), 2 s for your own words.
+        g = Gather(input="speech", timeout=config.LISTEN_SECONDS, speech_timeout=1 if quick else 2,
                    language=config.SPEECH_LANGUAGE, transcription_engine="Deepgram",
                    model=config.SPEECH_MODEL, keyterms=hints, action=action, method="POST")
-        g.say(text, voice=config.TTS_VOICE)
+        say_parts(g, text)
         vr.append(g)
         vr.redirect(action, method="POST")  # no speech -> still report back (treated as silence)
         return str(vr)

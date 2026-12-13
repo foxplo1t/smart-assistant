@@ -177,11 +177,12 @@ def ask(job, text):
             call["stream_started"] = True  # once per call; it runs until the call ends
             stream = stream_url(job)
         call["listen_from"] = time.time()  # your reply to this is in the audio from here on
-    return Response(PROV.gather(act(job, "gather"), text, hints, stream), media_type="application/xml")
+    quick = job["stage"] == "confirm" or job["kind"] in ("permission", "ask")
+    return Response(PROV.gather(act(job, "gather"), text, hints, stream, quick=quick), media_type="application/xml")
 
 
 def say(node, text):
-    node.say(text, voice=config.TTS_VOICE)
+    providers.say_parts(node, text)
 
 
 def hangup(text):

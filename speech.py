@@ -200,6 +200,26 @@ def describe_tool(tool):
     return f"use the {name} tool", destructive
 
 
+# ---------------- voices ----------------
+_GREEK = re.compile(r"[\u0370-\u03ff\u1f00-\u1fff]")
+
+
+def voice_parts(text):
+    """`text` split into (part, is_greek) clauses, so Greek ones get a Greek voice (an English word
+    inside a Greek clause stays with it): "I have: Ανέβασέ το στο GitHub. Shall I send it?" ->
+    [("I have:", False), ("Ανέβασέ το στο GitHub.", True), ("Shall I send it?", False)]."""
+    parts = []
+    for clause in re.split(r"(?<=[.!?:;])\s+", (text or "").strip()):
+        if not clause:
+            continue
+        greek = bool(_GREEK.search(clause))
+        if parts and parts[-1][1] == greek:
+            parts[-1] = (parts[-1][0] + " " + clause, greek)
+        else:
+            parts.append((clause, greek))
+    return parts
+
+
 # ---------------- reply classification ----------------
 def norm(s):
     s = unicodedata.normalize("NFD", (s or "").lower())
