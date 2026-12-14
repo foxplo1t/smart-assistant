@@ -43,6 +43,7 @@ The PC is optional. When it is on, a second component phones the user when a Cla
 - When a Claude Code session is waiting for the owner and they have been away from the PC for 10 minutes, it phones them, reads the question in a British voice tuned for phone audio, and passes the spoken answer back to the session after a read-back and a "yes". Permission prompts and multiple-choice questions work the same way.
 - Understands replies in English and Greek: the provider's recognition (Deepgram) plus Azure Speech re-reading each unclear reply in both languages and keeping the better reading (much better at Greek on phone audio), with a local Whisper model on the PC as the fallback.
 - Phones about home alerts from the board too; if the call server isn't running, a small watcher started at logon opens it when the board has something to say.
+- Runs only when needed: the call server and its tunnel start when a call is actually due (the wait before calling happens without them) and stop themselves after 15 minutes with nothing to do.
 - Quiet hours (23:00-08:00 here): no calls, except that the morning part ends early once the owner is up (a message to Claude from any device, or use of the PC, since 04:00). Home alerts from the Wi-Fi watch still phone at any hour.
 - An unanswered call, or one where no reply was heard after two tries, is posted on Discord with what was waiting and in which project, and is tried once more ten minutes later. Optional voicemail detection on the PC (the beep or the network's greeting) hangs up on voicemail at once.
 

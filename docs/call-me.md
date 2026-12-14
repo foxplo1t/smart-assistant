@@ -39,22 +39,24 @@ From a shell:
 | `QUIET_HOURS` | empty | e.g. `23-08`: never call in those hours. The morning part (from 04:00) ends early once you're up: a message to Claude from any device, or use of the PC, since 04:00. Home alerts from the board's Wi-Fi watch still phone at any hour |
 | `MAX_CALLS_PER_HOUR` | 8 | Safety cap |
 | `RETRY_MINUTES` | 10 | One retry when you don't pick up |
+| `SERVER_IDLE_EXIT_MINUTES` | 15 | Stop the server and tunnel after this long with nothing to do (0 = keep running) |
 | `TTS_VOICE` / `SPEECH_LANGUAGE` | Polly.Matthew-Neural / en-US | Voice and recognition language |
 | `LOCAL_STT` / `LOCAL_STT_IDLE_MINUTES` / `LOCAL_STT_WAIT_SECONDS` | 1 / 15 / 4 | Backup recognition on this PC (below); unload after idle minutes; longest wait |
 | `SUMMARIZER` | claude | `claude -p --model haiku` rewrites Claude's message as a spoken question. `heuristic` doesn't use an LLM |
 
-After changing `.env`, restart the server with `/callme stop`. The next Claude session starts it again, or you can run `/callme start`.
+After changing `.env`, restart the server with `/callme stop`. It starts again by itself when a call is needed, or you can run `/callme start`.
 
 ## How it works
 - **`hook.py`** is registered in `~/.claude/settings.json`:
-  - **SessionStart** starts the server and the cloudflared quick tunnel in the background if they aren't running.
-  - **UserPromptSubmit** reports that you typed, which cancels any pending call for that session.
-  - **Stop** (`asyncRewake`, timeout 1 h) waits in the background. When you answer by phone, it exits with code 2, which wakes Claude with your answer.
+  - **SessionStart** does nothing: the server only runs while a call may be needed.
+  - **UserPromptSubmit** notes that you typed (in `state/typed/`, and to the server if it's up), which cancels any pending call for that session.
+  - **Stop** (`asyncRewake`, timeout 1 h) waits in the background for the grace period on its own, without the server. Only if you stayed away (no typing in that session, no keyboard or mouse for `IDLE_MINUTES_BEFORE_CALL`) does it start the server and the cloudflared quick tunnel (about 30 s) and hand the call over. When you answer by phone, it exits with code 2, which wakes Claude with your answer.
   - **PermissionRequest** acts only if you've already been away from the PC for the grace period. It phones you and returns allow or deny, or the AskUserQuestion answers. If you're at the PC, or come back before picking up, the normal dialog shows instead.
 - **`server.py`** (FastAPI, `127.0.0.1:8765`) runs one call at a time.
   - Every Twilio webhook must carry a valid `X-Twilio-Signature`.
   - A watchdog restarts the tunnel if it stops answering, and the tunnel is also checked before each call.
   - Internal endpoints need a per-start random token and refuse anything that came through the tunnel.
+  - It stops itself and the tunnel once nothing has needed them (no call, nothing queued, no hook waiting for an answer) for `SERVER_IDLE_EXIT_MINUTES` (default 15; 0 keeps it running). The hooks and `callme_watch.py` start it again when needed.
 - **`speech.py`** turns Claude's message into 2–3 spoken sentences and interprets what you say (English or Greek: ναι, όχι, επανάλαβε, άκυρο, επιλογή δύο...).
 - **`local_stt.py`**: backup speech recognition on this PC.
   - The first question of a call also starts `<Start><Stream>`: the provider sends your side of the call (8 kHz mu-law) to `/twilio/stream/<job>/<secret>`. Only the last 90 s are kept, in memory, and dropped when the call ends.

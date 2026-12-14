@@ -256,8 +256,9 @@ def due_soon(within):
 
 
 async def stop_waiter(job, p):
-    """Grace period, then wait until you're away from the PC and calls are allowed, then queue."""
-    await asyncio.sleep(config.IDLE_MINUTES * 60)
+    """Grace period (what's left of it: the hook usually waited it out already), then wait until you're
+    away from the PC and calls are allowed, then queue."""
+    await asyncio.sleep(max(0.0, job["t0"] + config.IDLE_MINUTES * 60 - time.time()))
     deadline = job["t0"] + 50 * 60  # the Stop hook itself times out after an hour
     while True:
         if user_acted(job):
@@ -698,12 +699,57 @@ async def alert_poller():
         await asyncio.sleep(ALERT_POLL_S)
 
 
+# =============================== idle exit ===============================
+IDLE_EXIT_MINUTES = float(config.env("SERVER_IDLE_EXIT_MINUTES", "15"))
+
+
+def busy():
+    """A call, a queued job, or a hook still waiting for an answer (ignoring any older than the hooks' hour)."""
+    if state["call"] or (queue is not None and not queue.empty()):
+        return True
+    now = time.time()
+    return any(j.get("future") is not None and not j["future"].done() and now - j["t0"] < 3600
+               for j in jobs.values())
+
+
+def shut_down():
+    """Stop the tunnel and this server; the hooks and callme_watch.py start them again when needed."""
+    try:
+        pid = int((config.STATE / "tunnel.pid").read_text().strip())
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=0x08000000)
+    except (OSError, ValueError):
+        pass
+    for name in ("tunnel.pid", "server.pid", "public_url"):
+        (config.STATE / name).unlink(missing_ok=True)
+    os._exit(0)
+
+
+async def idle_exit():
+    if IDLE_EXIT_MINUTES <= 0 or config.DRY_RUN:
+        return
+    quiet_since = time.time()
+    while True:
+        await asyncio.sleep(30)
+        if busy():
+            quiet_since = time.time()
+        elif time.time() - quiet_since >= IDLE_EXIT_MINUTES * 60:
+            log.info(f"Nothing needed the server for {IDLE_EXIT_MINUTES:g} min; stopping it and the tunnel")
+            shut_down()
+
+
 # =============================== app ===============================
 @asynccontextmanager
 async def lifespan(app):
     global queue
     queue = asyncio.Queue()
-    tasks = [asyncio.create_task(worker()), asyncio.create_task(stt_janitor()), asyncio.create_task(alert_poller())]
+    try:  # a message from another device while the server was down (hook.py writes it)
+        at = float((config.STATE / "remote_at").read_text())
+        if time.time() - at < config.REMOTE_QUIET_MINUTES * 60:
+            state["remote_at"] = at
+    except (OSError, ValueError, TypeError):
+        pass
+    tasks = [asyncio.create_task(worker()), asyncio.create_task(stt_janitor()), asyncio.create_task(alert_poller()),
+             asyncio.create_task(idle_exit())]
     if not config.DRY_RUN:
         tasks.append(asyncio.create_task(watchdog()))
     log.info(f"Server up on port {config.PORT} via {PROV.name}{' (DRY RUN)' if config.DRY_RUN else ''}")
@@ -755,6 +801,10 @@ async def stop_hook(request: Request):
         old[0].cancel()
         resolve(old[1], reason="superseded")
     job = new_job(p, "question")
+    try:
+        job["t0"] = min(job["t0"], float(p.get("started_at") or job["t0"]))  # when Claude actually stopped
+    except (TypeError, ValueError):
+        pass
     waiters[sid] = (asyncio.create_task(stop_waiter(job, p)), job)
     log.info(f"Claude finished in {where(job)}; will call after {config.IDLE_MINUTES:g} min if you're away")
     result = await job["future"]

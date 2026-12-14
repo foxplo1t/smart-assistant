@@ -1,9 +1,11 @@
 """Claude Code hook entry point. Works in the desktop app and the CLI.
 
-  SessionStart      -> make sure the call server + tunnel are running (starts them in the background)
-  UserPromptSubmit  -> tell the server you typed (cancels any pending call for this session)
-  Stop              -> (asyncRewake) wait in the background; if you stay away, the server phones you.
-                       Your spoken answer is returned here and we exit 2, which wakes Claude with it.
+  SessionStart      -> nothing (the server only runs while a call may be needed)
+  UserPromptSubmit  -> note that you typed (cancels any pending call for this session)
+  Stop              -> (asyncRewake) wait in the background for the grace period without the server; if you
+                       stay away, start the server + tunnel and let it phone you. Your spoken answer is
+                       returned here and we exit 2, which wakes Claude with it. The server shuts itself down
+                       once nothing needs it (SERVER_IDLE_EXIT_MINUTES).
   PermissionRequest -> only if you've been away from the PC (no keyboard/mouse) for the grace period:
                        phone you and return allow/deny. Otherwise exit silently -> normal dialog.
 
@@ -85,6 +87,41 @@ def ensure_server(wait):
     return healthy()
 
 
+def mark_typed(sid, idle):
+    """Kept on disk so a Stop hook can see you typed without the server running."""
+    try:
+        (STATE / "typed").mkdir(parents=True, exist_ok=True)
+        (STATE / "typed" / sid).write_text(str(time.time()))
+        if idle >= 30:  # from another device: the server reads this when it starts
+            (STATE / "remote_at").write_text(str(time.time()))
+        else:
+            (STATE / "remote_at").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def typed_since(sid, t0):
+    try:
+        return float((STATE / "typed" / sid).read_text()) > t0
+    except (OSError, ValueError):
+        return False
+
+
+def wait_until_needed(sid, t0):
+    """The grace period, without the server: True once you've been away long enough for a call; False if
+    you typed, calls were turned off, or the Stop hook would time out first. Even with the server up this
+    waits here, so a session you're working in doesn't keep the server busy (it exits when idle)."""
+    idle_needed = float(env_value("IDLE_MINUTES_BEFORE_CALL", "5")) * 60
+    away_check = env_value("CALL_ONLY_WHEN_AWAY_FROM_PC", "true").lower() not in ("false", "0", "no")
+    while time.time() < t0 + 50 * 60:
+        if typed_since(sid, t0) or (STATE / "disabled").exists():
+            return False
+        if time.time() - t0 >= idle_needed and (not away_check or pc_idle_seconds() >= idle_needed):
+            return True
+        time.sleep(10)
+    return False
+
+
 def post(path, data, timeout):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port()}{path}", data=json.dumps(data).encode(),
@@ -115,7 +152,6 @@ def main():
     sid = data.get("session_id", "")[:8]
 
     if event == "SessionStart":
-        ensure_server(wait=0)
         return 0
 
     if event == "UserPromptSubmit":
@@ -127,16 +163,23 @@ def main():
         # If nobody touched this PC's keyboard/mouse, the prompt came from another device
         # (e.g. the Claude app on your phone). The server then holds calls while you're there.
         data["pc_idle_seconds"] = pc_idle_seconds()
-        try:
-            post("/internal/typed", data, 3)
-        except Exception:
-            pass
+        mark_typed(data.get("session_id", ""), data["pc_idle_seconds"])
+        if healthy():
+            try:
+                post("/internal/typed", data, 3)
+            except Exception:
+                pass
         return 0
 
     if event == "Stop":
         # Note: stop_hook_active is true after we woke Claude with a phone answer. We still arm a
         # call then, so a back-and-forth by phone keeps working; every call needs you to actually
         # answer, and the server caps calls per hour, so this can't loop on its own.
+        t0 = time.time()
+        if not wait_until_needed(data.get("session_id", ""), t0):
+            log(f"Stop {sid}: no call needed")
+            return 0
+        data["started_at"] = t0
         if not ensure_server(wait=120):
             log(f"Stop {sid}: server not available")
             return 0
