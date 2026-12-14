@@ -110,18 +110,22 @@ def _sentences(t):
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+", t) if s.strip()]
 
 
+NOTHING = "NOTHING"  # the summariser's answer when the message asks nothing of you
+
+
+def _asks(sentence):
+    """Ends in a question mark (or the Greek one, ";", after Greek words)."""
+    return sentence.endswith("?") or (sentence.endswith(";") and bool(re.search(r"[\u0370-\u03ff]", sentence)))
+
+
 def heuristic_question(text):
+    """The last question in the message with the sentence before it, or "" when it asks nothing."""
     s = _sentences(speakable(text))
-    if not s:
-        return "The task is done, sir. What next?"
-    q_idx = [i for i, x in enumerate(s) if x.endswith("?")]
-    if q_idx:
-        i = q_idx[-1]
-        picked = s[max(0, i - 1): i + 1]
-    else:
-        picked = s[-2:] + ["What next, sir?"]
-    out = " ".join(picked)
-    return out[:450]
+    q_idx = [i for i, x in enumerate(s) if _asks(x)]
+    if not q_idx:
+        return ""
+    i = q_idx[-1]
+    return " ".join(s[max(0, i - 1): i + 1])[:450]
 
 
 def claude_question(text):
@@ -135,7 +139,10 @@ def claude_question(text):
         "choice he must answer. No greeting, no filler, no code, no commands, "
         "no file paths (say a file's name only), no URLs, no markdown, no lists. Keep the essential "
         "choice or question the user must answer. Always in English, even when the message has Greek in "
-        "it: translate the Greek (keep names as they are). Output only the spoken text.\n\n<message>\n"
+        "it: translate the Greek (keep names as they are). Output only the spoken text.\n"
+        "If the message doesn't ask him anything or need anything from him (it only reports what was done, "
+        "with no question, choice, decision or action left for him), output exactly " + NOTHING + " instead.\n\n"
+        "<message>\n"
         + text + "\n</message>"
     )
     env = config.clean_env({"CALLME_DISABLE": "1"})  # never trigger our own hooks
@@ -146,6 +153,8 @@ def claude_question(text):
         log.warning(f"claude summariser failed: {e}")
         return None
     out = speakable(r.stdout or "").strip().strip("\"'“”")
+    if r.returncode == 0 and out.rstrip(".").upper() == NOTHING:
+        return NOTHING
     if r.returncode != 0 or len(out) < 10:
         log.warning(f"claude summariser rc={r.returncode} err={(r.stderr or '')[:200]}")
         return None
@@ -153,10 +162,13 @@ def claude_question(text):
 
 
 def question_from(text):
+    """What to say on the call, or "" when the message asks nothing of you (then there's no call)."""
     if not text.strip():
-        return "The task is done, sir. What next?"
+        return ""
     if config.SUMMARIZER == "claude":
         q = claude_question(text)
+        if q == NOTHING:
+            return ""
         if q:
             return q
     return heuristic_question(text)
@@ -371,3 +383,13 @@ def match_options(heard, q):
     if picked:
         return picked, False
     return [clean_answer(heard)], True
+
+
+if __name__ == "__main__":
+    # hook.py asks this before starting the call server: {"text", "transcript_path"} on stdin,
+    # {"question": "..."} out ("" = nothing to ask, so no call).
+    import sys
+    sys.stdout.reconfigure(encoding="utf-8")
+    p = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
+    msg = p.get("text") or last_assistant_text(p.get("transcript_path"))
+    print(json.dumps({"question": question_from(msg or "")}))

@@ -225,6 +225,19 @@ def scenario_typed_cancels():
     check("no call was placed", no_call_now())
 
 
+def scenario_nothing_to_ask():
+    print("\n-- nothing to ask --")
+    t, r = in_background("/internal/stop", {"session_id": "N", "cwd": "C:/w/nu",
+                                            "last_assistant_message": "Done. The tests pass and it's pushed."})
+    t.join(10)
+    check("a message that asks nothing ends without a call", "nothing to ask" in str(r.get("res")), r)
+    check("no call was placed (nothing to ask)", no_call_now())
+    t, r = in_background("/internal/stop", {"session_id": "N2", "cwd": "C:/w/nu", "question": "",
+                                            "last_assistant_message": "Should I push?"})
+    t.join(10)
+    check("the hook's own 'nothing to ask' is respected", "nothing to ask" in str(r.get("res")), r)
+
+
 def scenario_permission():
     print("\n-- destructive permission --")
     t, r = in_background("/internal/permission", {"session_id": "D", "cwd": "C:/w/delta", "tool_name": "Bash",
@@ -461,6 +474,7 @@ def main():
         scenario_merge_sessions_due_close_together()
         scenario_join_ringing_call()
         scenario_typed_cancels()
+        scenario_nothing_to_ask()
         scenario_other_device()
         scenario_permission()
         scenario_ask()

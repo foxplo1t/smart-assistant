@@ -125,6 +125,12 @@ def main():
     check("stray letter after the end dropped",
           local_stt.pick([("Άφησε το έτσι όπως είναι. Ά", "el", -0.01, 0.1)])[0] == "Άφησε το έτσι όπως είναι.")
 
+    check("a report with no question: nothing to ask", speech.heuristic_question("Done. The tests pass and it's pushed.") == "")
+    check("an English question is kept", speech.heuristic_question("It's pushed. Should I deploy it?").endswith("deploy it?"))
+    check("a Greek question (;) is kept", speech.heuristic_question("Έτοιμο. Να το ανεβάσω;").endswith("ανεβάσω;"))
+    check("a ; in English isn't a question", speech.heuristic_question("It's built; the tests pass.") == "")
+    check("an empty message: nothing to ask", speech.question_from("  ") == "")
+
     failed = [n for n, ok in results if not ok]
     print(f"\n{len(results) - len(failed)}/{len(results)} passed")
     sys.exit(1 if failed else 0)

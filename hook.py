@@ -3,7 +3,8 @@
   SessionStart      -> nothing (the server only runs while a call may be needed)
   UserPromptSubmit  -> note that you typed (cancels any pending call for this session)
   Stop              -> (asyncRewake) wait in the background for the grace period without the server; if you
-                       stay away, start the server + tunnel and let it phone you. Your spoken answer is
+                       stay away and Claude's last message asks you something, start the server + tunnel and
+                       let it phone you. Your spoken answer is
                        returned here and we exit 2, which wakes Claude with it. The server shuts itself down
                        once nothing needs it (SERVER_IDLE_EXIT_MINUTES).
   PermissionRequest -> only if you've been away from the PC (no keyboard/mouse) for the grace period:
@@ -122,6 +123,20 @@ def wait_until_needed(sid, t0):
     return False
 
 
+def spoken_question(data):
+    """The call's question from Claude's last message, worked out before starting the server: "" when it
+    asks nothing of you (no call), None if that couldn't be done (the server works it out instead)."""
+    try:
+        r = subprocess.run([str(PY), str(BASE / "speech.py")], cwd=BASE, capture_output=True, timeout=150,
+                           input=json.dumps({"text": data.get("last_assistant_message") or "",
+                                             "transcript_path": data.get("transcript_path")}).encode("utf-8"),
+                           creationflags=0x08000000)
+        return json.loads(r.stdout.decode("utf-8").strip().splitlines()[-1])["question"]
+    except Exception as e:
+        log(f"question: {e}")
+        return None
+
+
 def post(path, data, timeout):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port()}{path}", data=json.dumps(data).encode(),
@@ -180,6 +195,12 @@ def main():
             log(f"Stop {sid}: no call needed")
             return 0
         data["started_at"] = t0
+        question = spoken_question(data)
+        if question == "":
+            log(f"Stop {sid}: nothing to ask, no call")
+            return 0
+        if question:
+            data["question"] = question
         if not ensure_server(wait=120):
             log(f"Stop {sid}: server not available")
             return 0

@@ -275,7 +275,12 @@ async def stop_waiter(job, p):
             return
         await asyncio.sleep(15)
     msg = p.get("last_assistant_message") or speech.last_assistant_text(p.get("transcript_path"))
-    question = await asyncio.to_thread(speech.question_from, msg)
+    question = p.get("question")  # hook.py worked it out before starting this server
+    if question is None:
+        question = await asyncio.to_thread(speech.question_from, msg)
+    if not question:
+        finish(job, "not called: nothing to ask")
+        return
     job.update(question=question, details=msg, intro=P.regarding(where(job)), queued=True)
     log.info(f"Queueing job {job['id']}: {job['intro']} {question}")
     await enqueue(job)
